@@ -1,4 +1,5 @@
 
+from pathlib import Path
 import numpy as np
 import pandas as pd
 
@@ -132,9 +133,10 @@ dataset = dataset.sample(
     random_state=42
 ).reset_index(drop=True)
 
-# Save dataset
+# Save dataset relative to this script's directory
+output_path = Path(__file__).resolve().parent / "captcha_dataset.csv"
 dataset.to_csv(
-    "captcha_dataset.csv",
+    output_path,
     index=False
 )
 
@@ -144,4 +146,3 @@ print("\nClass distribution:")
 print(dataset["label"].value_counts())
 print("\nFirst five records:")
 print(dataset.head())
-

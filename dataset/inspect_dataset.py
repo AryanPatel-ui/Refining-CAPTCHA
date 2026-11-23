@@ -1,6 +1,8 @@
+from pathlib import Path
 import pandas as pd
 
-df = pd.read_csv("captcha_dataset.csv")
+dataset_path = Path(__file__).resolve().parent / "captcha_dataset.csv"
+df = pd.read_csv(dataset_path)
 
 print("Dataset information:")
 print(df.info())
