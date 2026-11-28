@@ -1,0 +1,98 @@
+My dataset notes
+================
+
+What I built
+
+I wanted to explore whether a website could tell human and bot visits apart
+using clues like mouse movement and click timing. For this first experiment,
+I built a practice dataset. Each row describes one made-up visit, called a
+session. Nine columns describe what happened during the visit. A tenth column,
+label, records which kind of visit the script was asked to create. Later, a
+model can use those labels as the answer key while it learns.
+
+Why I started again
+
+My first CSV looked tidy. It had 10,000 rows, equal numbers of human and bot
+labels, and no empty cells. But some numbers in the same row told conflicting
+stories. In 701 visits there was an average time between clicks even though
+there were fewer than two clicks. In 870 visits the mouse had a positive speed
+even though it never moved. All 870 carried the bot label. A model could learn
+that mistake and score well on the practice data.
+
+I wrote down what each measurement meant in dataset/dataset.md. I replaced the
+old CSV and the two scripts, generate_dataset.py and inspect_dataset.py, with a
+fresh CSV and one Python script, dataset/build_dataset.py. The new script makes
+up events first and then counts or measures them. Both kinds of visits now
+draw their duration from the same range, 2 to 180 seconds. The old ranges made
+some visits identifiable from their length alone.
+
+What goes into one row
+
+  session_duration_s       Seconds from the start to the end of the visit.
+  mouse_movement_count     How many times the mouse changed position.
+  avg_mouse_speed          Pixels traveled divided by seconds between the
+                           first and last recorded positions.
+  mouse_direction_changes  How many times the mouse turned at least 45 degrees.
+  click_count              How many clicks happened.
+  avg_click_interval       Average time between clicks, in milliseconds.
+  avg_key_interval_ms      Average time between key presses, in milliseconds.
+                           This clears up what the old typing_speed field meant.
+  scroll_count             How many scroll events happened. One swipe can
+                           produce several events.
+  request_frequency        How many requests the website received per second
+                           on average. Six requests in 20 seconds gives 0.3.
+  label                    0 for a simulated human visit, 1 for a simulated bot.
+
+How to read build_dataset.py
+
+The settings at the top choose the output file, 5,000 visits per group, and
+the 45-degree turn rule. Each block beginning with "def" is a named piece of
+work that the script can use again.
+
+1. event_times makes a list of moments when something happens. It picks a
+   random wait, records the time if it falls inside the visit, and repeats.
+   A higher rate usually means shorter waits and more events.
+
+2. mean_interval_ms measures the average gap between events. Imagine clicks
+   at 1, 3, and 6 seconds. That gives two gaps, 2 and 3 seconds, averaging
+   2.5 seconds or 2,500 milliseconds. With just one click, the click count
+   is still 1, but the interval cell stays empty because there is no gap.
+
+3. mouse_features builds a mouse path one step at a time. The first position
+   is the starting point. Each later position adds a movement and some
+   distance. The script uses this same path to work out speed and count
+   turns. With fewer than two positions, the speed cell stays empty.
+
+4. session puts one visit together. It picks a length and an activity level
+   so some visits are busier than others. It uses different average event
+   rates for the two labels. It simulates mouse positions, clicks, a possible
+   short burst of typing, scrolls, and requests. For typing it uses only the
+   timing. It returns one row containing the nine measurements and the label.
+
+5. main builds 5,000 rows for each label and mixes their order. Random(42)
+   gives the random choices a fixed starting point so I can recreate the
+   same experiment. The script writes the column names and rows to a temporary
+   file, then replaces dataset/captcha_dataset.csv once writing is complete.
+   The last two lines tell Python to run main when I run the file directly.
+
+What I checked
+
+I checked all 10,000 rows against dataset.md. All nine input names matched,
+the labels were evenly split, and every row had a unique set of measurements.
+The mouse turn counts were possible for the number of movements. The click
+intervals fit inside their visits. Multiplying requests per second by visit
+length recovered a whole number of requests, allowing for computer rounding.
+
+There were 1,581 empty mouse speeds, 942 empty click intervals, and 3,827
+empty key intervals. Those blanks mean the measurement could not be made.
+A zero click count, for example, is a useful observation. An empty click
+interval tells me something different. I kept those rows.
+
+I also generated a second copy and checked that it matched the saved CSV
+exactly. To rebuild it from the main project folder, I can run
+
+    python3 dataset/build_dataset.py
+
+This completes the practice dataset. Training a model is a separate step.
+The event rates are assumptions I can test. To find out how often the system
+would challenge a real person, I will need examples from real visits.
