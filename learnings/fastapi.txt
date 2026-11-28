@@ -1,0 +1,336 @@
+How I connected my saved CAPTCHA model to FastAPI
+
+What I built
+
+Before this step, main.py could return a greeting at / and project information
+at /about. I added POST /predict so a program can send the measurements for
+one visit and get a decision back. POST means the caller sends data. /predict
+is the address that handles it. The nine measurements can come from a CSV row
+while I test. Collecting them from a real webpage is the next project step.
+
+What happens during one prediction
+
+1. When the server starts, main.py opens models/random_forest.joblib and keeps
+   the trained model in memory. The same model can score many visits. I only
+   need to run train.py again when I want to train and save a new version.
+   Restarting the API picks up the newly saved file.
+
+2. SessionMeasurements in main.py describes the nine values a caller must
+   send. FastAPI checks their names, types, and whether they make sense
+   together. For example, a person can click once, but measuring the time
+   between clicks takes at least two clicks. With one click I send 1 for
+   click_count and null for avg_click_interval. Null means unavailable.
+
+3. The predict function puts these values into one row in the same column
+   order used during training. It passes the row to the saved model, which
+   handles empty measurements and returns a bot score between 0 and 1.
+   Higher scores mean the visit looks more like the simulated bot visits.
+
+4. The API reads the cutoff from the saved model file. It sends back three
+   fields: bot_score, threshold, and decision. For example, with today's
+   cutoff of 0.6, a score of 0.59 returns "allow" and a score of exactly
+   0.60 returns "verify". For now the API reports that decision. The planned
+   demo will use it to accept a form or ask the visitor to verify.
+
+How I can try it myself
+
+From the main project folder, run these two commands in a terminal:
+
+    source .venv/bin/activate
+    fastapi dev main.py
+
+Open http://127.0.0.1:8000/docs in a browser. Select POST /predict, click
+"Try it out", paste the example below into the request box, and click
+"Execute". This describes a 20-second visit with one click and two scrolls.
+
+{
+  "session_duration_s": 20,
+  "mouse_movement_count": 0,
+  "avg_mouse_speed": null,
+  "mouse_direction_changes": 0,
+  "click_count": 1,
+  "avg_click_interval": null,
+  "avg_key_interval_ms": null,
+  "scroll_count": 2,
+  "request_frequency": 0.3
+}
+
+Read the score and decision in the response. To see how input checking works,
+change click_count to -1 and try again. FastAPI returns an error numbered
+422 and points to the invalid value. If the model file was missing when the
+server started, /predict returns error 503. Running python train.py from the
+project folder and restarting the server makes the model available again.
+
+What I checked
+
+I sent sample CSV rows through the API and compared their scores with the
+scores I got by loading the model directly in Python. They matched. I also
+checked both decisions, a visit with missing measurements, an invalid input,
+the /docs page, and the response when the model file was missing. I updated
+README.md so someone opening the project can find and try the endpoint.
+
+
+Line-by-line guide to the FastAPI changes
+=======================================
+
+Imports and the saved model
+---------------------------
+
+main.py line 1
+from contextlib import asynccontextmanager
+Lets FastAPI use a function to manage startup and shutdown.
+
+main.py line 2
+from pathlib import Path
+Provides Path for locating files on disk.
+
+main.py line 3
+from typing import Literal
+Provides Literal so we can list the exact words allowed in the response.
+
+main.py line 5
+import joblib
+Loads the trained model file.
+
+main.py line 6
+import pandas as pd
+Gives pandas the short name pd. We use it to build a table with one visit.
+
+main.py line 7
+from fastapi import FastAPI, HTTPException, Request
+Imports the web app, the error we can send to a caller, and the request object
+that gives us access to the running app.
+
+main.py line 10
+from pydantic import BaseModel, ConfigDict, NonNegativeFloat, NonNegativeInt, model_validator
+Imports the tools that describe and check the data entering and leaving the
+API.
+
+main.py line 12
+MODEL_PATH = Path(__file__).resolve().parent / "models" / "random_forest.joblib"
+Finds the model relative to main.py, so the path does not depend on which
+folder the terminal opened in.
+
+What a visit must contain
+-------------------------
+
+main.py line 15
+class SessionMeasurements(BaseModel):
+Defines the shape of one incoming visit. Each named field below must be
+included. Python's None is written as null in a JSON request.
+
+main.py line 16
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+Rejects extra fields, values of the wrong type, and numbers such as infinity.
+An accidental label column or a click count written as text is rejected.
+
+main.py line 18
+    session_duration_s: NonNegativeFloat
+Requires the observed visit length in seconds, zero or greater.
+
+main.py line 19
+    mouse_movement_count: NonNegativeInt
+Requires a whole-number count of mouse movements.
+
+main.py line 20
+    avg_mouse_speed: NonNegativeFloat | None
+Accepts the average mouse speed in pixels per second, or null when speed
+cannot be measured.
+
+main.py line 21
+    mouse_direction_changes: NonNegativeInt
+Requires a whole-number count of mouse turns.
+
+main.py line 22
+    click_count: NonNegativeInt
+Requires a whole-number count of clicks.
+
+main.py line 23
+    avg_click_interval: NonNegativeFloat | None
+Accepts the average gap between clicks in milliseconds, or null.
+
+main.py line 24
+    avg_key_interval_ms: NonNegativeFloat | None
+Accepts the average gap between key presses in milliseconds, or null.
+
+main.py line 25
+    scroll_count: NonNegativeInt
+Requires a whole-number count of scroll events.
+
+main.py line 26
+    request_frequency: NonNegativeFloat | None
+Accepts requests per second, or null for a zero-length visit.
+
+How related measurements are checked together
+---------------------------------------------
+
+main.py line 28
+    @model_validator(mode="after")
+Runs the following check after the individual fields have been read and
+checked.
+
+main.py line 29
+    def check_measurements(self):
+Starts the check. Here self means the visit that just arrived.
+
+main.py line 30
+        if self.mouse_movement_count == 0 and self.avg_mouse_speed is not None:
+Checks whether the caller supplied a speed even though the mouse never moved.
+
+main.py line 31
+            raise ValueError("Use null for mouse speed when there are no movements.")
+Rejects that combination and tells the caller how to correct it.
+
+main.py line 32
+        if self.mouse_direction_changes > max(0, self.mouse_movement_count - 1):
+Checks the largest possible number of turns. Two movements can make one turn.
+Zero movements allow zero turns.
+
+main.py line 33
+            raise ValueError("Too many direction changes for the recorded movements.")
+Rejects a turn count above that limit.
+
+main.py line 34
+        if (self.click_count < 2) != (self.avg_click_interval is None):
+Checks whether having fewer than two clicks agrees with having an empty
+interval. The != sign detects a mismatch in either direction.
+
+main.py line 35
+            raise ValueError("Supply a click interval exactly when there are at least two clicks.")
+Explains the correction. One click requires null. Two or more clicks require a
+measured interval.
+
+main.py line 36
+        if (self.session_duration_s == 0) != (self.request_frequency is None):
+Checks whether a zero visit length agrees with an empty request rate. Dividing
+a request count by zero would be undefined.
+
+main.py line 37
+            raise ValueError("Use null for request frequency exactly when duration is zero.")
+Rejects a missing rate for a positive duration or a supplied rate for a zero
+duration.
+
+main.py line 38
+        return self
+Returns the visit after it passes the checks.
+
+What the API sends back
+-----------------------
+
+main.py line 41
+class Prediction(BaseModel):
+Defines the three fields in a successful response.
+
+main.py line 42
+    bot_score: float
+Holds the forest's numeric score for the bot class.
+
+main.py line 43
+    threshold: float
+Holds the cutoff actually used for this decision.
+
+main.py line 44
+    decision: Literal["allow", "verify"]
+Limits the decision field to the words "allow" and "verify".
+
+What happens when the server starts
+-----------------------------------
+
+main.py line 47
+@asynccontextmanager
+Lets the function below perform setup before FastAPI starts taking requests.
+
+main.py line 48
+async def lifespan(app: FastAPI):
+Defines that startup function and gives it access to the app.
+
+main.py line 49
+    try:
+Begins the attempt to read the model from disk.
+
+main.py line 50
+        app.state.model = joblib.load(MODEL_PATH)
+Loads the saved bundle into the running app. Requests can share the trained
+pipeline, feature order, and threshold.
+
+main.py line 51
+    except FileNotFoundError:
+Handles the specific case where the file cannot be found.
+
+main.py line 52
+        app.state.model = None
+Records that the model is unavailable. The server can still start and serve
+its other routes.
+
+main.py line 53
+    yield
+Hands control back to FastAPI so it can begin handling requests.
+
+main.py line 56
+app = FastAPI(title="Passive CAPTCHA API", lifespan=lifespan)
+Creates the app, sets the title shown in the interactive docs, and registers
+the startup function.
+
+What happens when someone calls POST /predict
+---------------------------------------------
+
+main.py line 71
+@app.post("/predict")
+Connects requests sent to POST /predict to the function directly below.
+
+main.py line 72
+def predict(session: SessionMeasurements, request: Request) -> Prediction:
+Receives the checked visit and the web request. The arrow tells FastAPI to
+return the Prediction response format.
+
+main.py line 73
+    artifact = request.app.state.model
+Looks up the model bundle loaded at startup.
+
+main.py line 74
+    if artifact is None:
+Checks whether that bundle is missing.
+
+main.py line 75
+        raise HTTPException(status_code=503, detail="Model unavailable. Run train.py and restart the API.")
+Returns HTTP 503 with a recovery message when scoring is unavailable.
+
+main.py line 77
+    inputs = pd.DataFrame([session.model_dump()], columns=artifact["features"], dtype=float)
+Turns the visit into a one-row table in the feature order saved during
+training. Numeric columns can carry empty measurements into the trained
+pipeline.
+
+main.py line 78
+    score = float(artifact["pipeline"].predict_proba(inputs)[0, 1])
+Asks the pipeline for the two class scores. [0, 1] selects the first visit and
+the second class, which is bot. float gives the API a plain Python number.
+
+main.py line 79
+    threshold = artifact["threshold"]
+Reads the cutoff from the saved bundle. The current value is 0.6.
+
+main.py line 80
+    return Prediction(bot_score=score, threshold=threshold,
+Starts building the response with the visit's score and the cutoff used.
+
+main.py line 81
+                      decision="verify" if score >= threshold else "allow")
+Finishes the response with the decision. The >= includes equality, so exactly
+0.6 gives "verify" at the current cutoff.
+
+Where the README explains the change
+------------------------------------
+
+README.md line 5
+**Current status:** A trained Random Forest scores sessions offline. It achieved **96.60% accuracy on 1,500 held-out synthetic visits**. FastAPI serves predictions through `POST /predict`. The [local demo](http://127.0.0.1:8000/demo) displays seven browser measurements on submission. Anonymous sessions and server-side scoring of demo visits are next.
+Updates the project status with the working prediction endpoint and the next
+browser milestone.
+
+README.md line 23
+Open the [interactive API docs](http://127.0.0.1:8000/docs) to try `POST /predict`, `GET /`, and `GET /about`. For a prediction, submit the nine measurements as JSON and use `null` for unavailable values. The response includes the bot score, saved threshold, and an `allow` or `verify` decision.
+Shows where to try the endpoint, what to submit, and what comes back.
+
+README.md line 50
+1. **Prediction API (implemented).** FastAPI loads the saved pipeline at startup and scores individual sessions.
+Marks the prediction API milestone as implemented in the roadmap.

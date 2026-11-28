@@ -2,7 +2,7 @@
 
 This academic project explores whether a website can let a visit proceed or ask for verification using signals such as mouse movement, click timing, and request frequency. It is inspired by UIDAI's passive CAPTCHA replacement problem statement.
 
-**Current status:** A trained Random Forest scores sessions offline. It achieved **96.60% accuracy on 1,500 held-out synthetic visits**. FastAPI serves predictions through `POST /predict`. The next milestone is collecting session measurements in a browser demo.
+**Current status:** A trained Random Forest scores sessions offline. It achieved **96.60% accuracy on 1,500 held-out synthetic visits**. FastAPI serves predictions through `POST /predict`. The [local demo](http://127.0.0.1:8000/demo) scores a live form submission and displays all nine measurements. Server-side authorization and accessible verification are next.
 
 ## Run locally
 
@@ -48,8 +48,8 @@ Short visits and visits with no mouse movement accounted for 41 of the 51 test e
 ## Prototype roadmap
 
 1. **Prediction API (implemented).** FastAPI loads the saved pipeline at startup and scores individual sessions.
-2. **Browser demo.** Collect interaction counts and timings during a form visit. Record key timing without collecting typed text. Combine browser measurements with server-side request frequency for the same session.
-3. **Authorization and verification.** Give visitors an anonymous session cookie. The server will allow a submission below the saved cutoff and require accessible verification at or above it. Tie approval to one session and one submission, expire it, and check it before completing the protected action.
+2. **Browser demo (implemented).** Open `/demo` to start a visit, interact with the form, then submit to see the score and decision. The server combines seven browser measurements with duration and request frequency. Only one logical form submission counts, so the rate is one divided by elapsed seconds. Session start, static files, and retries are excluded. The local single-process server holds visits in memory for up to 30 minutes from start. Each tab has its own visit, and a retry returns the first successful result.
+3. **Authorization and verification.** Build on the demo’s anonymous session cookie. The server will allow a submission below the saved cutoff and require accessible verification at or above it. Tie approval to one session and one submission, expire it, and check it before completing the protected action.
 4. **Storage.** Keep active sessions in memory for the single-process demo. Use SQLite for consented evaluation records, keeping model scores, verification outcomes, and independently known labels separate. Move shared session state to PostgreSQL if deployment needs multiple server processes.
 5. **End-to-end and real-session testing.** Exercise the allow and verify paths, including short, touch, and keyboard-only visits. Evaluate real-session performance and test whether another observation improves uncertain decisions.
 
