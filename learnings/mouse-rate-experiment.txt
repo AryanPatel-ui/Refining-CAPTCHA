@@ -1,0 +1,33 @@
+Random Forest experiment: mouse movements per second
+
+Question
+Does adding mouse movements per second help avoid flagging human-labeled
+sessions shorter than 20 seconds?
+
+Method
+The baseline was the saved nine-feature Random Forest. The candidate kept
+all nine inputs and calculated movement count divided by session duration
+inside its preprocessing pipeline. Both used the same 7,000 synthetic
+training sessions, 200 trees, random seed of 42, and cutoff of 0.6.
+
+Validation results                         Baseline    With mouse rate
+Short human sessions flagged (of 79)             14                 14
+All human sessions flagged (of 750)              26                 26
+No-mouse human sessions flagged (of 113)         18                 17
+Bot sessions caught (of 750)                    714                714
+Accuracy (1,500 sessions)                    95.87%             95.87%
+
+Changed decisions
+The candidate cleared four previously flagged human sessions and flagged
+four previously cleared ones. It caught five previously missed bots and
+missed five previously caught bots. For example, a 3.66-second human
+session with 17 mouse movements went from 0.650 to 0.570 and passed. A
+21.00-second human session with 12 movements went from 0.490 to 0.695
+and was flagged.
+
+Decision and final test
+The baseline was retained because the candidate did not reduce flags on
+short human sessions. After selection, the baseline was scored on the
+reserved 1,500 sessions: 734 humans passed, 16 humans were flagged,
+715 bots were caught, and 35 bots passed. Accuracy was 96.60%.
+All results describe synthetic visits produced by this project's generator.

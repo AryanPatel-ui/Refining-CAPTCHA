@@ -38,12 +38,20 @@
 - [ ] Choose thresholds using validation results and document the trade-off between missed bots and unnecessary challenges.
 - [ ] Implement allow, verify, and restrict outcomes. Define the outcome for insufficient evidence or unavailable scoring.
 - [ ] Connect an accessible verification step and handle successful, failed, and expired challenges.
-- [ ] Enforce the decision on the server and record the reason for each outcome.
-- [ ] Decide which session summaries and decisions need persistence. If required, connect PostgreSQL and define retention.
+- [ ] Create an anonymous session when the form opens. Give the browser a random session ID in a cookie and store the decision on the server. Visitors can use the demo without an account.
+- [ ] Authorize the protected submission on the server using the saved cutoff of `0.6`. Below the cutoff, allow that submission. At or above the cutoff, require successful verification. Bind approval to the session and intended submission, give it an expiry, and consume it once.
 
-## 6. Verify the integrated system
+## 6. Store sessions and evaluation results
+
+- [ ] For the single-process demo, keep active sessions, pending submissions, and verification state in memory. A server restart expires outstanding approvals.
+- [ ] When consented evaluation begins, use SQLite to save session summaries across restarts. Define a retention period and keep the model score, verification outcome, and independently established human/bot label in separate fields.
+- [ ] If deployment uses multiple server processes, move shared session and approval records to PostgreSQL. Ensure simultaneous submissions can consume an approval only once.
+
+## 7. Verify the integrated system
 
 - [ ] Test the full path from a browser session through feature extraction and scoring to each of the three outcomes.
 - [ ] Verify that a legitimate user can complete verification and continue, including with keyboard-only input.
+- [ ] Confirm that direct access, a browser-supplied allow decision, another session's approval, and expired or reused approvals cannot complete the protected action.
+- [ ] During evaluation, restart the app and confirm that consented SQLite records remain available for analysis.
 - [ ] Exercise short sessions, missing signals, malformed requests, and scoring failures end to end.
 - [ ] Update `README.md` with setup, training, API startup, demo instructions, evaluation results, and known limitations.
