@@ -1,91 +1,32 @@
-const observation = new AbortController();
-const options = { signal: observation.signal };
-let previousPosition = null;
-let firstMouseTime = null;
-let lastMouseTime = null;
-let previousAngle = null;
-let distance = 0;
-let movements = 0;
-let turns = 0;
-let scrolls = 0;
+import { startObservation } from "./collector.js";
 
-function intervalTracker() {
-  let count = 0;
-  let first;
-  let last;
-  return {
-    record(time) {
-      if (count === 0) first = time;
-      last = time;
-      count++;
-    },
-    get count() { return count; },
-    get mean() { return count > 1 ? (last - first) / (count - 1) : null; }
-  };
-}
-
-const clicks = intervalTracker();
-const keys = intervalTracker();
-
-function startObservation() {
-  document.addEventListener("pointermove", (event) => {
-    if (event.pointerType !== "mouse") return;
-    const { clientX: x, clientY: y, timeStamp } = event;
-    if (previousPosition === null) {
-      firstMouseTime = timeStamp;
-    } else {
-      const dx = x - previousPosition.x;
-      const dy = y - previousPosition.y;
-      if (dx === 0 && dy === 0) return;
-      distance += Math.hypot(dx, dy);
-      movements++;
-      const angle = Math.atan2(dy, dx);
-      if (previousAngle !== null) {
-        const delta = angle - previousAngle;
-        const turn = Math.abs(Math.atan2(Math.sin(delta), Math.cos(delta)));
-        if (turn >= Math.PI / 4) turns++;
-      }
-      previousAngle = angle;
-    }
-    previousPosition = { x, y };
-    lastMouseTime = timeStamp;
-  }, options);
-
-  document.addEventListener("click", (event) => clicks.record(event.timeStamp), options);
-  document.addEventListener("keydown", (event) => {
-    if (!event.repeat) keys.record(event.timeStamp);
-  }, options);
-  document.addEventListener("scroll", () => scrolls++, options);
-}
-
-function freezeSnapshot() {
-  observation.abort();
-  const elapsedSeconds = (lastMouseTime - firstMouseTime) / 1000;
-  return {
-    mouse_movement_count: movements,
-    avg_mouse_speed: elapsedSeconds > 0 ? distance / elapsedSeconds : null,
-    mouse_direction_changes: turns,
-    click_count: clicks.count,
-    avg_click_interval: clicks.mean,
-    avg_key_interval_ms: keys.mean,
-    scroll_count: scrolls
-  };
-}
-
+let collector;
 const form = document.querySelector("#demo-form");
-const button = form.querySelector("button");
-const input = document.querySelector("#sample");
+const button = form.querySelector('button[type="submit"]');
+const service = document.querySelector("#service");
+const lookup = document.querySelector("#lookup");
+const serviceDetails = document.querySelector("#service-details");
 const statusText = document.querySelector("#status");
 let visitId;
 let snapshot;
+const consent = document.querySelector("#consent");
+let deletionCode;
+consent.addEventListener("change", () => {
+  deletionCode = consent.checked
+    ? Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("")
+    : undefined;
+  document.querySelector("#code-note").hidden = !consent.checked;
+  document.querySelector("#deletion-code").textContent = deletionCode || "";
+});
 
 async function startVisit() {
   try {
     const response = await fetch("/session/start", { method: "POST" });
     if (!response.ok) throw new Error();
     visitId = (await response.json()).visit_id;
-    startObservation();
-    input.disabled = false;
+    collector = startObservation();
+    service.disabled = false;
+    lookup.disabled = false;
     button.disabled = false;
     statusText.textContent = "Visit started.";
   } catch {
@@ -94,18 +35,39 @@ async function startVisit() {
   }
 }
 
+service.addEventListener("change", () => { serviceDetails.textContent = ""; });
+lookup.addEventListener("click", async () => {
+  service.disabled = lookup.disabled = button.disabled = true;
+  try {
+    const response = await fetch("/session/service", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ visit_id: visitId, service: service.value })
+    });
+    if (!response.ok) throw new Error();
+    serviceDetails.textContent = (await response.json()).description;
+  } catch {
+    serviceDetails.textContent = "Details unavailable. You can still submit your enquiry.";
+  } finally {
+    service.disabled = lookup.disabled = button.disabled = false;
+  }
+});
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!visitId || button.disabled) return;
   button.disabled = true;
-  input.disabled = true;
-  snapshot ??= freezeSnapshot();
+  service.disabled = true;
+  lookup.disabled = true;
+  consent.disabled = true;
+  collector.stop();
+  snapshot ??= collector.snapshot();
   statusText.textContent = "Scoring your visit…";
   try {
     const response = await fetch("/session/submit", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ visit_id: visitId, measurements: snapshot })
+      body: JSON.stringify({ visit_id: visitId, measurements: snapshot, service: service.value,
+        evaluation_opt_in: consent.checked, deletion_code: deletionCode })
     });
     if ([403, 410, 422].includes(response.status)) {
       statusText.textContent = "This visit cannot be submitted. Start a new visit.";
@@ -114,14 +76,7 @@ form.addEventListener("submit", async (event) => {
     }
     if (!response.ok) throw new Error();
     const result = await response.json();
-    document.querySelector("#result-title").textContent = "Decision: " + result.decision;
-    document.querySelector("#score").textContent =
-      "Bot score " + result.bot_score + " · Verification threshold " + result.threshold;
-    document.querySelector("#snapshot").textContent = JSON.stringify(result.measurements, null, 2);
-    form.hidden = true;
-    statusText.textContent = "";
-    document.querySelector("#result").hidden = false;
-    document.querySelector("#result-title").focus();
+    showResult(result);
   } catch {
     statusText.textContent = "Could not get a score. Retry with the same measurements.";
     button.textContent = "Retry submission";
@@ -129,4 +84,79 @@ form.addEventListener("submit", async (event) => {
   }
 });
 
+const verification = document.querySelector("#verification");
+const answer = document.querySelector("#answer");
+const renew = document.querySelector("#renew");
+let challengeId;
+
+function showResult(result) {
+  const accepted = result.status === "accepted";
+  if (deletionCode) document.querySelector("#result").append(document.querySelector("#code-note"));
+  form.hidden = true;
+  statusText.textContent = "";
+  document.querySelector("#result").hidden = false;
+  const title = document.querySelector("#result-title");
+  title.textContent = accepted ? "Submission accepted" : "Verification required";
+  document.querySelector("#score").textContent = result.bot_score === null
+    ? "Scoring unavailable. Verification was requested."
+    : `Model decision: ${result.decision} · Score ${result.bot_score} · Threshold ${result.threshold}`;
+  document.querySelector("#snapshot").textContent = JSON.stringify(result.measurements, null, 2);
+  const receipt = document.querySelector("#receipt");
+  receipt.hidden = !accepted;
+  receipt.textContent = accepted ? "Receipt: " + result.receipt : "";
+  verification.hidden = accepted;
+  renew.hidden = true;
+  if (accepted) {
+    title.focus();
+  } else {
+    challengeId = result.challenge.id;
+    document.querySelector("#question").textContent = result.challenge.prompt;
+    answer.value = "";
+    answer.focus();
+  }
+}
+
+async function sendVerification(path, body, control) {
+  control.disabled = true;
+  try {
+    const response = await fetch(path, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ visit_id: visitId, ...body })
+    });
+    const result = await response.json();
+    if (response.ok) {
+      showResult(result);
+      return;
+    }
+    statusText.textContent = typeof result.detail === "string" ? result.detail : "Check your answer.";
+    if (response.status === 410 || response.status === 403) {
+      verification.hidden = true;
+      renew.hidden = true;
+      document.querySelector("#restart").hidden = false;
+      document.querySelector("#restart").focus();
+    } else if (response.status === 409) {
+      verification.hidden = true;
+      renew.hidden = false;
+      renew.focus();
+    } else {
+      answer.focus();
+      answer.select();
+    }
+  } catch {
+    statusText.textContent = "Connection interrupted. Please retry.";
+  } finally {
+    control.disabled = false;
+  }
+}
+
+verification.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const check = verification.querySelector("button");
+  if (!check.disabled) sendVerification("/session/verify", { challenge_id: challengeId, answer: answer.value }, check);
+});
+renew.addEventListener("click", () => sendVerification("/session/submit", { measurements: snapshot }, renew));
+
 startVisit();
+
+window.addEventListener("pagehide", () => collector?.stop());
+window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });

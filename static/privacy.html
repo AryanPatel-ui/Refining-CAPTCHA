@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy and deletion · Passive CAPTCHA demo</title></head>
+<body><main style="max-width:48rem;margin:3rem auto;padding:1rem;font:1rem/1.6 system-ui">
+<h1>Privacy and deletion</h1>
+<p>This independent academic demo measures a visit to decide whether to ask a verification question. Choose a demo service topic. No name, Aadhaar number, contact information or account is needed.</p>
+<h2>Running the demo</h2>
+<p>The browser summarizes mouse movement count, speed, turns, clicks, average click and key intervals, and scroll count. The server handles your selected service topic or demo appointment window and counts successful detail lookups plus the first submission to measure request frequency. Practice text, key values and pointer paths stay out of requests. An anonymous cookie links the browser to this visit.</p>
+<p>The server keeps the summary, score, cutoff, decision, and any question, receipt or confirmed demo appointment window in a local database for the 30-minute visit. Questions expire after five minutes. The application and the local project operator can access this data. There is no public records browser.</p>
+<h2>Optional evaluation</h2>
+<p>The unchecked box on the form lets you choose to keep a separate copy for model evaluation for up to 30 days. Both choices use the same scoring and verification. The copy contains the nine measurements, model version, score, cutoff, decision, verification outcome, elapsed time to complete verification if requested, and consent time and notice version. A separate human/bot label stays empty unless independently established. Receipt IDs and cookie secrets are excluded.</p>
+<p>Expired records are removed on startup and during a once-per-minute cleanup while the demo runs. If the server is off, cleanup resumes at startup. This local project creates no database backups. Hosting logs and operator-created copies need separate controls before deployment.</p>
+<h2>Delete your evaluation copy</h2>
+<p>Save the private code shown when you opt in. You may use it here even after your visit expires. Deletion leaves the current visit usable until it expires. Without the code the copy expires automatically.</p>
+<form id="withdraw"><label for="code">Private deletion code</label>
+<input id="code" required pattern="[a-f0-9]{64}" minlength="64" maxlength="64" autocomplete="off">
+<button>Delete evaluation copy</button></form><p role="status" id="feedback"></p>
+<p>Notice version 2. <a href="/demo">Open the demo</a></p></main>
+<script>
+document.querySelector("#withdraw").addEventListener("submit", async event => {
+  event.preventDefault();
+  const code = document.querySelector("#code");
+  const feedback = document.querySelector("#feedback");
+  try {
+    const response = await fetch("/evaluation/withdraw", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({deletion_code:code.value})});
+    if (!response.ok) throw new Error();
+    code.value = "";
+    feedback.textContent = "Any evaluation record matching that code has been deleted.";
+  } catch {
+    feedback.textContent = "Deletion could not be confirmed. Please retry.";
+  }
+});
+</script></body></html>

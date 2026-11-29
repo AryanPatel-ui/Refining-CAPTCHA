@@ -2,14 +2,16 @@
 
 This academic project explores whether a website can let a visit proceed or ask for verification using signals such as mouse movement, click timing, and request frequency. It is inspired by UIDAI's passive CAPTCHA replacement problem statement.
 
-**Current status:** A trained Random Forest scores sessions offline. It achieved **96.60% accuracy on 1,500 held-out synthetic visits**. FastAPI serves predictions through `POST /predict`. The [local demo](http://127.0.0.1:8000/demo) scores a live form submission and displays all nine measurements. Server-side authorization and accessible verification are next.
+**Current status:** A trained Random Forest scores sessions offline. It achieved **96.60% accuracy on 1,500 held-out synthetic visits**. FastAPI serves predictions through `POST /predict`. The [local demo](http://127.0.0.1:8000/demo) scores a live form submission and displays all nine measurements. FastAPI issues a demo receipt immediately for allowed visits and after verification for flagged visits.
+
+[Architecture, requirement evidence and presentation walkthrough](SUBMISSION.md)
 
 ## Run locally
 
 From the project root, create a Python environment and install the project dependencies. The development environment uses Python 3.14.
 
 ```bash
-python3 -m venv .venv
+python3.14 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r learnings/requirements.txt
 ```
@@ -17,10 +19,21 @@ python -m pip install -r learnings/requirements.txt
 To start the existing API:
 
 ```bash
-fastapi dev main.py
+python -m uvicorn main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
 Open the [interactive API docs](http://127.0.0.1:8000/docs) to try `POST /predict`, `GET /`, and `GET /about`. For a prediction, submit the nine measurements as JSON and use `null` for unavailable values. The response includes the bot score, saved threshold, and an `allow` or `verify` decision.
+
+## Verify the installation
+
+With the virtual environment active, run the backend suite and collector test:
+
+```bash
+python -m unittest discover -s tests -v
+node --test tests/collector.test.mjs
+```
+
+Node is needed for the collector test and optional React rebuild. The included browser bundle runs directly from FastAPI. Open the [enquiry](http://127.0.0.1:8000/demo) and the [booking form](http://127.0.0.1:8000/demo/booking), then follow the [reviewer walkthrough](SUBMISSION.md#five-minute-presentation).
 
 ## Dataset and training
 
@@ -48,9 +61,33 @@ Short visits and visits with no mouse movement accounted for 41 of the 51 test e
 ## Prototype roadmap
 
 1. **Prediction API (implemented).** FastAPI loads the saved pipeline at startup and scores individual sessions.
-2. **Browser demo (implemented).** Open `/demo` to start a visit, interact with the form, then submit to see the score and decision. The server combines seven browser measurements with duration and request frequency. Only one logical form submission counts, so the rate is one divided by elapsed seconds. Session start, static files, and retries are excluded. The local single-process server holds visits in memory for up to 30 minutes from start. Each tab has its own visit, and a retry returns the first successful result.
-3. **Authorization and verification.** Build on the demo’s anonymous session cookie. The server will allow a submission below the saved cutoff and require accessible verification at or above it. Tie approval to one session and one submission, expire it, and check it before completing the protected action.
-4. **Storage.** Keep active sessions in memory for the single-process demo. Use SQLite for consented evaluation records, keeping model scores, verification outcomes, and independently known labels separate. Move shared session state to PostgreSQL if deployment needs multiple server processes.
+2. **Browser demo (implemented).** Open `/demo` to start a visit, interact with the form, then submit to see the score and decision. The server combines seven browser measurements with duration and request frequency. Visitors can submit an enquiry directly or first look up service details. The request rate counts each successful service lookup plus the first enquiry submission, divided by elapsed seconds. Starting a visit, loading assets, verification, and submission retries are excluded. SQLite keeps operational visit state for 30 minutes from start, including across restarts. Each tab has its own visit, and a retry returns the first successful result.
+3. **Authorization and verification (local demo).** Below the saved cutoff, the server accepts the submission and issues a receipt. At or above the cutoff, or if scoring is unavailable, the visitor answers a labeled arithmetic question using `POST /session/verify`. The question expires after five minutes. Requesting a fresh question preserves the submission. Retries return the same receipt for the visit. The arithmetic question demonstrates the flow; production bot resistance needs independent evaluation.
+4. **Storage.** SQLite persists visits and receipts locally. An unchecked opt-in enables a separate 30-day evaluation copy. Visitors can withdraw it using their private deletion code. See the [privacy inventory and retention rules](PRIVACY.md). Move shared session state to PostgreSQL if deployment needs multiple server processes.
 5. **End-to-end and real-session testing.** Exercise the allow and verify paths, including short, touch, and keyboard-only visits. Evaluate real-session performance and test whether another observation improves uncertain decisions.
 
 The [project checklist](learnings/remaining.md) tracks implementation tasks. The [learning notes](learnings/learnings.txt) explain the dataset and model decisions in plain language.
+
+## Passive-interaction pilot (requirement 3.1)
+
+Visitors can submit a service enquiry with the default topic or optionally look up service details. No prescribed mouse, keyboard or scroll activity is required. The nine feature definitions and their purposes are in the [dataset dictionary](dataset/dataset.md).
+
+**Engineering check:** Three short controlled Chrome visits used the saved model at cutoff 0.6. A direct keyboard submission counted one request, a keyboard submission after a successful lookup counted two, and an emulated touch submission counted one. All recorded zero mouse movements. All three received verification (0/3 automated visits allowed). This is a functional check with three scripted visits. It does not estimate resident challenge rates, demonstrate physical-phone accuracy, or establish how much the request-rate feature contributes.
+
+**Participant evaluation still needed:**
+
+1. Invite consenting participants to submit an ordinary enquiry using their preferred input. Include desktop, physical-phone, keyboard-only and naturally short visits. Do not ask them to generate gestures. Record the independently observed session type and human/controlled-automation label separately from model decisions. Keep declined visits outside the research sample.
+2. Report humans challenged / human visits and automated visits allowed / automated visits, with counts and denominators per group. Report scoring outages separately. Report unfinished challenges alongside the median time from submission to successful verification for completed challenges. The latter includes time spent reading and answering. Consented notice-version-2 records now include that duration.
+3. On fresh labeled visits, compare the nine-input baseline with a separately trained eight-input forest omitting request frequency. Keep splits and comparison criteria fixed. Decide on changing the feature or adding a second observation only after measuring human interruptions and missed automation.
+
+## Framework integration (requirement 3.2)
+
+Run FastAPI and open [the plain JavaScript demo](http://127.0.0.1:8000/demo) or [the React/TypeScript example](http://127.0.0.1:8000/demo/react). Both import the same local ES module, collect seven browser measurements, and submit them to the same FastAPI service. The React example uses operational visits only. Its prebuilt bundle is served locally without a CDN or a separate Node server.
+
+Call `startObservation()` when the form is ready. Each call creates a fresh observation. Read `snapshot()` for the seven aggregates and call `stop()` before submitting or when leaving the form. Stopping removes the listeners and freezes the counters. In React, the effect cleanup stops the collector when the component unmounts. [Collector](static/collector.js) · [Type declarations](static/collector.d.ts) · [React component](frontend/src/enquiry.tsx)
+
+After changing the React source, run `npm ci --prefix frontend` and `npm run build --prefix frontend`. The build checks TypeScript and writes the local browser bundle. Run `node --test tests/collector.test.mjs` to verify independent observations, cleanup, and fresh counters.
+
+## Protecting a second action
+
+The [appointment booking demo](http://127.0.0.1:8000/demo/booking) creates a visit-bound SQLite booking after authorization. Enquiry and booking use the same scorer and verification flow. See the [versioned backend contract and device check record](BACKEND-CONTRACT.md) for the endpoints, input units, integration example, outage handling and model replacement procedure.

@@ -3,40 +3,44 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Session measurements · Passive CAPTCHA</title>
-  <script src="/static/demo.js" defer></script>
-  <style>
-    * { box-sizing: border-box; }
-    body { margin: 0; color: #182c29; background: #f5f6f1; font: 1rem/1.55 "DM Sans", system-ui, sans-serif; }
-    main { max-width: 46rem; min-height: 112vh; margin: auto; padding: 8vh 1.25rem 5rem; }
-    h1 { font-size: clamp(2rem, 6vw, 3.5rem); line-height: 1.08; letter-spacing: -.04em; margin: 0 0 1rem; }
-    form, section { padding: clamp(1.25rem, 4vw, 2rem); background: white; border: 1px solid #bccbc3; border-radius: .8rem; margin-top: 2rem; }
-    label { display: block; font-weight: 650; }
-    input, button { font: inherit; border-radius: .35rem; padding: .7rem 1rem; }
-    input { width: 100%; border: 1px solid #73847b; margin: .45rem 0 1rem; }
-    button { border: 0; background: #185344; color: white; cursor: pointer; }
-    :focus-visible { outline: 3px solid #996416; outline-offset: 3px; }
-    h2 { margin-top: 0; }
-    pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9rem; }
-  </style>
+  <title>Service enquiries · Demo portal</title>
+  <script src="/static/demo.js" type="module"></script>
+  <link rel="stylesheet" href="/static/demo.css">
 </head>
 <body>
 <main>
-  <h1>Session measurements</h1>
-  <p>Move, type, click, or scroll, then submit to see your measurements and model decision.
-     Your text stays in the field. Reload the page to start a new visit.</p>
+  <h1>Service enquiry</h1>
+  <p>Choose a topic and submit an enquiry to get a demo receipt.
+     This academic portal measures interaction summaries in the background. The server keeps the visit for 30 minutes.
+     <a href="/static/privacy.html" target="_blank" rel="noopener">Privacy and deletion details</a>.</p>
+  <p><a href="/demo/booking">Book a demo appointment</a></p>
   <p id="status" role="status">Starting your visit…</p>
   <a id="restart" href="/demo" hidden>Start a new visit</a>
   <form id="demo-form">
-    <label for="sample">Practice text (optional)</label>
-    <input id="sample" disabled autocomplete="off">
-    <button type="submit" disabled>Submit and view decision</button>
+    <label for="service">Enquiry topic</label>
+    <select id="service" disabled>
+      <option value="appointment">Appointment information</option>
+      <option value="status">Enquiry follow-up</option>
+    </select>
+    <button type="button" id="lookup" disabled>View service details</button>
+    <p role="status" id="service-details"></p>
+    <label><input type="checkbox" id="consent"> Keep my summary and result for up to 30 days to evaluate the model (optional).</label>
+    <p id="code-note" hidden>Save this private code to delete your evaluation record later:
+      <code id="deletion-code" style="overflow-wrap:anywhere"></code></p>
+    <button type="submit" disabled>Submit enquiry</button>
   </form>
   <noscript>Enable JavaScript to measure this visit.</noscript>
   <section id="result" hidden aria-labelledby="result-title">
     <h2 id="result-title" tabindex="-1">Visit snapshot</h2>
     <p id="score"></p>
-    <pre id="snapshot"></pre>
+    <p id="receipt" hidden></p>
+    <form id="verification" hidden>
+      <label for="answer" id="question">Verification question</label>
+      <input id="answer" inputmode="numeric" required autocomplete="off">
+      <button type="submit">Check answer</button>
+    </form>
+    <button type="button" id="renew" hidden>Get current question</button>
+    <details><summary>View session measurements</summary><pre id="snapshot"></pre></details>
     <a href="/demo">Start a new visit</a>
   </section>
 </main>
