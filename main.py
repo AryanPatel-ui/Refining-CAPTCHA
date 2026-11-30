@@ -379,3 +379,13 @@ def withdraw(body: Withdrawal) -> Response:
         conn.execute("DELETE FROM evaluation_records WHERE id=?", (evaluation_id,))
         conn.execute("UPDATE visits SET evaluation_id=NULL WHERE evaluation_id=?", (evaluation_id,))
     return Response(status_code=204)
+
+
+@app.get("/contacts", response_class=FileResponse, include_in_schema=False)
+def contacts_page():
+    return FileResponse(STATIC_DIR / "contacts.html")
+
+
+@app.get("/example.js", include_in_schema=False)
+def contacts_script():
+    return FileResponse(STATIC_DIR.parent / "example.js", media_type="text/javascript")

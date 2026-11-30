@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Contact form · Integration example</title>
+  <link rel="stylesheet" href="/static/demo.css">
+  <script type="module" src="/example.js"></script>
+</head>
+<body><main>
+  <h1>Contact form</h1>
+  <p>Try a sample message to see how the collector works on another page. Your draft stays in this tab. Only interaction measurements go to the scoring API.</p>
+  <p><a href="/static/privacy.html" target="_blank" rel="noopener">Privacy details</a></p>
+  <form id="contact-form">
+    <label for="draft">Sample message (optional)</label>
+    <input id="draft" disabled autocomplete="off">
+    <button type="submit" disabled>Score this visit</button>
+  </form>
+  <p id="status" role="status">Starting visit…</p>
+  <pre id="result"></pre>
+  <a href="/contacts">Start a new visit</a>
+</main></body>
+</html>
