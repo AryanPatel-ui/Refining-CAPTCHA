@@ -11,12 +11,15 @@ from fastapi.testclient import TestClient
 
 import main
 import database
+import logger as app_logger
 
 
 class VerificationTests(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(database, "DB_PATH", Path(folder) / "visits.db"))
+        self.enterContext(patch.object(app_logger, "LOG_DIR", Path(folder) / "logs"))
+        self.enterContext(patch.object(app_logger, "CONSOLE_ENABLED", False))
         self.server = self.enterContext(ExitStack())
         self.client = self.server.enter_context(TestClient(main.app))
         self.measurements = dict(mouse_movement_count=0, avg_mouse_speed=None,

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from secrets import randbelow, token_urlsafe
 from secrets import compare_digest
-from time import time
+from time import perf_counter, time
 from typing import Annotated, Literal
 
 import joblib
@@ -18,6 +18,8 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeFloat, NonNegativeInt, model_validator
+
+from logger import configure_logging, log_event, spike_monitor
 
 MODEL_PATH = Path(__file__).resolve().parent / "models" / "random_forest.joblib"
 
@@ -63,18 +65,36 @@ class Prediction(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    log_dir = configure_logging()
+    spike_monitor.reset()
+    log_event("app.startup", "Starting Passive CAPTCHA API", log_dir=str(log_dir))
     try:
         with MODEL_PATH.open("rb") as stream:
             app.state.model_version = file_digest(stream, "sha256").hexdigest()
             stream.seek(0)
             app.state.model = joblib.load(stream)
+        log_event(
+            "model.loaded",
+            "Loaded scoring model artifact",
+            model_path=MODEL_PATH.name,
+            model_version=app.state.model_version,
+            threshold=app.state.model.get("threshold"),
+            features=app.state.model.get("features"),
+        )
     except FileNotFoundError:
         app.state.model = None
         app.state.model_version = None
+        log_event(
+            "model.missing",
+            "Scoring model artifact not found; falling back to verification",
+            level=logging.WARNING,
+            model_path=MODEL_PATH.name,
+        )
     database.initialize()
     database.purge()
 
     async def cleanup():
+        log_event("cleanup.started", "Background purge loop started", interval_seconds=60)
         while True:
             await asyncio.sleep(60)
             await asyncio.to_thread(database.purge)
@@ -86,9 +106,60 @@ async def lifespan(app: FastAPI):
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+        log_event("app.shutdown", "Passive CAPTCHA API shut down")
 
 
 app = FastAPI(title="Passive CAPTCHA API", version="1.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    request_id = token_urlsafe(8)
+    request.state.request_id = request_id
+    start = perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        duration_ms = round((perf_counter() - start) * 1000, 2)
+        snap = spike_monitor.record_request(500)
+        log_event(
+            "http.error",
+            f"{request.method} {request.url.path} raised unhandled error",
+            level=logging.ERROR,
+            request_id=request_id,
+            method=request.method,
+            path=request.url.path,
+            status_code=500,
+            duration_ms=duration_ms,
+            error_type=type(exc).__name__,
+            requests_in_window=snap["total_requests"],
+            spike_active=snap["spike_active"],
+        )
+        raise
+
+    duration_ms = round((perf_counter() - start) * 1000, 2)
+    snap = spike_monitor.record_request(response.status_code)
+    level = logging.WARNING if response.status_code >= 400 else logging.INFO
+    log_event(
+        "http.request",
+        f"{request.method} {request.url.path} -> {response.status_code}",
+        level=level,
+        request_id=request_id,
+        method=request.method,
+        path=request.url.path,
+        status_code=response.status_code,
+        duration_ms=duration_ms,
+        requests_in_window=snap["total_requests"],
+        spike_active=snap["spike_active"],
+    )
+    if spike_monitor.should_emit_alert(snap):
+        log_event(
+            "spike.detected",
+            f"Traffic spike detected: {snap['total_requests']} requests in {snap['window_seconds']}s (status={snap['spike_status']})",
+            level=logging.WARNING,
+            **snap,
+        )
+    return response
 
 
 @app.get("/")
@@ -106,6 +177,15 @@ def about():
 @app.get("/v1/model")
 def model_info(request: Request):
     artifact = request.app.state.model
+    request_id = getattr(request.state, "request_id", None)
+    log_event(
+        "model.info",
+        "Served model contract metadata",
+        request_id=request_id,
+        model_available=artifact is not None,
+        model_version=request.app.state.model_version,
+        threshold=artifact["threshold"] if artifact else None,
+    )
     return {"contract_version": "1.0", "model_version": request.app.state.model_version,
             "features": artifact["features"] if artifact else None,
             "threshold": artifact["threshold"] if artifact else None}
@@ -114,11 +194,44 @@ def model_info(request: Request):
 @app.post("/v1/predict")
 @app.post("/predict")
 def predict(session: SessionMeasurements, request: Request) -> Prediction:
+    request_id = getattr(request.state, "request_id", None)
     try:
-        return score_session(session, request.app.state.model)
-    except (ValueError, RuntimeError, KeyError):
-        logging.getLogger(__name__).error("Standalone scoring failed")
+        prediction = score_session(session, request.app.state.model)
+    except HTTPException:
+        spike_monitor.record_decision("verify", model_available=False)
+        log_event(
+            "predict.unavailable",
+            "Standalone scoring unavailable because model is missing",
+            level=logging.WARNING,
+            request_id=request_id,
+            path=request.url.path,
+        )
+        raise
+    except (ValueError, RuntimeError, KeyError) as exc:
+        spike_monitor.record_decision("verify", model_available=False)
+        log_event(
+            "predict.failed",
+            "Standalone scoring failed",
+            level=logging.ERROR,
+            request_id=request_id,
+            path=request.url.path,
+            error_type=type(exc).__name__,
+        )
         raise HTTPException(503, "Scoring unavailable.") from None
+
+    spike_monitor.record_decision(prediction.decision, model_available=True)
+    log_event(
+        "predict.scored",
+        f"Standalone prediction decision={prediction.decision}",
+        request_id=request_id,
+        path=request.url.path,
+        model_version=request.app.state.model_version,
+        bot_score=prediction.bot_score,
+        threshold=prediction.threshold,
+        decision=prediction.decision,
+        measurements=session.model_dump(),
+    )
+    return prediction
 
 
 def score_session(session: SessionMeasurements, artifact) -> Prediction:
@@ -223,6 +336,7 @@ class Visit:
 
 @app.post("/session/start")
 def start_visit(request: Request, response: Response, action: Action = "enquiry"):
+    request_id = getattr(request.state, "request_id", None)
     visit_id = token_urlsafe(16)
     cookie_value = token_urlsafe(24)
     with database.transaction() as conn:
@@ -234,6 +348,7 @@ def start_visit(request: Request, response: Response, action: Action = "enquiry"
                         path="/session", httponly=True, samesite="strict",
                         secure=request.url.scheme == "https")
     response.headers["Cache-Control"] = "no-store"
+    log_event("session.started", "Visit session started", request_id=request_id, visit_id=visit_id, action=action)
     return {"visit_id": visit_id}
 
 
@@ -242,13 +357,43 @@ def digest(value: str) -> str:
 
 
 def owned_visit(conn, request: Request, visit_id: str, now: float, action: Action | None = None) -> Visit:
+    request_id = getattr(request.state, "request_id", None)
     row = conn.execute("SELECT * FROM visits WHERE id = ?", (visit_id,)).fetchone()
     if row is None or now - row["started"] >= VISIT_TTL:
+        log_event(
+            "session.rejected",
+            "Visit expired or unknown",
+            level=logging.WARNING,
+            request_id=request_id,
+            visit_id=visit_id,
+            status_code=410,
+            reason="visit_expired_or_missing",
+        )
         raise HTTPException(410, "Visit expired. Start a new visit.")
     secret = request.cookies.get(f"visit_{visit_id}", "")
     if not compare_digest(digest(secret), row["cookie_hash"]):
+        log_event(
+            "session.rejected",
+            "Visit ownership cookie missing or invalid",
+            level=logging.WARNING,
+            request_id=request_id,
+            visit_id=visit_id,
+            status_code=403,
+            reason="invalid_or_missing_cookie",
+        )
         raise HTTPException(403, "Visit cookie missing. Start a new visit.")
     if action is not None and row["action"] != action:
+        log_event(
+            "session.rejected",
+            "Visit belongs to a different action",
+            level=logging.WARNING,
+            request_id=request_id,
+            visit_id=visit_id,
+            status_code=409,
+            reason="action_mismatch",
+            expected_action=action,
+            actual_action=row["action"],
+        )
         raise HTTPException(409, "Visit belongs to a different action.")
     result = VisitResult.model_validate_json(row["result"]) if row["result"] else None
     return Visit(row["started"], row["answer"], row["challenge_expires"], result, row["lookup_count"])
@@ -277,11 +422,31 @@ def accept(conn, visit_id: str, result: VisitResult):
 
 @app.post("/session/service")
 def lookup_service(body: ServiceLookup, request: Request):
+    request_id = getattr(request.state, "request_id", None)
     with database.transaction() as conn:
         visit = owned_visit(conn, request, body.visit_id, time(), "enquiry")
         if visit.result is not None:
+            log_event(
+                "session.service_lookup_rejected",
+                "Service lookup rejected after submission",
+                level=logging.WARNING,
+                request_id=request_id,
+                visit_id=body.visit_id,
+                service=body.service,
+                status_code=409,
+                reason="already_submitted",
+            )
             raise HTTPException(409, "This enquiry has already been submitted.")
         conn.execute("UPDATE visits SET lookup_count=lookup_count+1 WHERE id=?", (body.visit_id,))
+        lookup_count = visit.lookup_count + 1
+    log_event(
+        "session.service_lookup",
+        "Service lookup recorded",
+        request_id=request_id,
+        visit_id=body.visit_id,
+        service=body.service,
+        lookup_count=lookup_count,
+    )
     return {"description": SERVICE_DETAILS[body.service]}
 
 
@@ -297,19 +462,59 @@ def book_appointment(body: BookingSubmission, request: Request) -> VisitResult:
 
 def submit_action(body: SubmissionBase, request: Request, action: Action,
                   service: Service | None = None, slot: Slot | None = None) -> VisitResult:
+    request_id = getattr(request.state, "request_id", None)
     state = request.app.state
     with database.transaction() as conn:
         now = time()
         visit = owned_visit(conn, request, body.visit_id, now, action)
         if visit.result is not None:
             if visit.result.slot != slot or (service is not None and visit.result.service != service):
+                log_event(
+                    "session.submit_rejected",
+                    "Submission conflicts with an earlier visit action",
+                    level=logging.WARNING,
+                    request_id=request_id,
+                    visit_id=body.visit_id,
+                    action=action,
+                    status_code=409,
+                    reason="different_submission",
+                )
                 raise HTTPException(409, "This visit already has a different submission.")
             if visit.result.status == "pending" and now >= visit.challenge_expires:
                 issue_challenge(visit, visit.result, now)
                 save_visit(conn, body.visit_id, visit)
+                log_event(
+                    "session.challenge_renewed",
+                    "Renewed expired verification challenge",
+                    request_id=request_id,
+                    visit_id=body.visit_id,
+                    action=action,
+                    challenge_id=visit.result.challenge.id,
+                    challenge_expires=visit.challenge_expires,
+                )
+            else:
+                log_event(
+                    "session.submit_replayed",
+                    "Replayed existing visit submission result",
+                    request_id=request_id,
+                    visit_id=body.visit_id,
+                    action=action,
+                    status=visit.result.status,
+                    decision=visit.result.decision,
+                )
             return visit.result
 
         if body.evaluation_opt_in and not body.deletion_code:
+            log_event(
+                "session.submit_rejected",
+                "Evaluation opt-in missing deletion code",
+                level=logging.WARNING,
+                request_id=request_id,
+                visit_id=body.visit_id,
+                action=action,
+                status_code=422,
+                reason="missing_deletion_code",
+            )
             raise HTTPException(422, "A deletion code is required when opting in.")
         duration = max(0, now - visit.started)
         measurements = SessionMeasurements(
@@ -320,8 +525,27 @@ def submit_action(body: SubmissionBase, request: Request, action: Action,
         if state.model is not None:
             try:
                 prediction = score_session(measurements, state.model)
-            except (ValueError, RuntimeError, KeyError):
-                logging.getLogger(__name__).error("Session scoring failed")
+            except (ValueError, RuntimeError, KeyError) as exc:
+                log_event(
+                    "session.scoring_error",
+                    "Session scoring failed; falling back to verification",
+                    level=logging.ERROR,
+                    request_id=request_id,
+                    visit_id=body.visit_id,
+                    action=action,
+                    error_type=type(exc).__name__,
+                    fallback_decision="verify",
+                )
+        else:
+            log_event(
+                "session.model_unavailable",
+                "Scoring model unavailable; requiring verification",
+                level=logging.WARNING,
+                request_id=request_id,
+                visit_id=body.visit_id,
+                action=action,
+                fallback_decision="verify",
+            )
         result = VisitResult(
             measurements=measurements, action=action, slot=slot, service=service, status="pending",
             decision=prediction.decision if prediction else "verify",
@@ -334,6 +558,7 @@ def submit_action(body: SubmissionBase, request: Request, action: Action,
             issue_challenge(visit, result, now)
         visit.result = result
         save_visit(conn, body.visit_id, visit)
+        evaluation_recorded = False
         if body.evaluation_opt_in:
             evaluation_id = digest(body.deletion_code)
             inserted = conn.execute("""INSERT INTO evaluation_records
@@ -344,24 +569,129 @@ def submit_action(body: SubmissionBase, request: Request, action: Action,
                 state.model_version if prediction else None, result.bot_score, result.threshold,
                 result.decision, "pending" if result.challenge else "not_requested"))
             if not inserted.rowcount:
+                log_event(
+                    "session.evaluation_rejected",
+                    "Duplicate deletion code rejected for evaluation opt-in",
+                    level=logging.WARNING,
+                    request_id=request_id,
+                    visit_id=body.visit_id,
+                    action=action,
+                    status_code=409,
+                    reason="duplicate_deletion_code",
+                )
                 raise HTTPException(409, "Use a fresh deletion code for this visit.")
             conn.execute("UPDATE visits SET evaluation_id=? WHERE id=?", (evaluation_id, body.visit_id))
-        return result
+            evaluation_recorded = True
+
+    model_available = prediction is not None
+    spike_monitor.record_decision(result.decision, model_available=model_available)
+    log_event(
+        "session.scored",
+        f"Session scored: action={action} decision={result.decision} status={result.status}",
+        request_id=request_id,
+        visit_id=body.visit_id,
+        action=action,
+        service=service,
+        slot=slot,
+        lookup_count=visit.lookup_count,
+        measurements=measurements.model_dump(),
+        model_available=model_available,
+        model_version=state.model_version if prediction else None,
+        bot_score=result.bot_score,
+        threshold=result.threshold,
+        decision=result.decision,
+        status=result.status,
+    )
+    if result.decision == "allow":
+        log_event(
+            "session.accepted",
+            "Session accepted immediately by passive score",
+            request_id=request_id,
+            visit_id=body.visit_id,
+            action=action,
+            via="model_allow",
+            bot_score=result.bot_score,
+            threshold=result.threshold,
+        )
+    else:
+        log_event(
+            "session.challenge_issued",
+            "Verification challenge required for session",
+            request_id=request_id,
+            visit_id=body.visit_id,
+            action=action,
+            challenge_id=result.challenge.id,
+            challenge_expires=visit.challenge_expires,
+            reason="score_above_threshold" if prediction else "model_unavailable",
+            bot_score=result.bot_score,
+            threshold=result.threshold,
+        )
+    if evaluation_recorded:
+        log_event(
+            "session.evaluation_recorded",
+            "Opt-in evaluation record stored",
+            request_id=request_id,
+            visit_id=body.visit_id,
+            notice_version=database.NOTICE_VERSION,
+            decision=result.decision,
+            verification_outcome="pending" if result.challenge else "not_requested",
+        )
+    return result
 
 
 @app.post("/session/verify")
 def verify_visit(body: Verification, request: Request) -> VisitResult:
+    request_id = getattr(request.state, "request_id", None)
     with database.transaction() as conn:
         now = time()
         visit = owned_visit(conn, request, body.visit_id, now)
         result = visit.result
         if result is None:
+            log_event(
+                "session.verify_rejected",
+                "Verification attempted before form submission",
+                level=logging.WARNING,
+                request_id=request_id,
+                visit_id=body.visit_id,
+                status_code=409,
+                reason="not_submitted",
+            )
             raise HTTPException(409, "Submit the form before verification.")
         if result.status == "accepted":
+            log_event(
+                "session.verify_replayed",
+                "Verification replayed for already accepted visit",
+                request_id=request_id,
+                visit_id=body.visit_id,
+                action=result.action,
+                status="accepted",
+            )
             return result
         if now >= visit.challenge_expires or body.challenge_id != result.challenge.id:
+            spike_monitor.record_verification(False)
+            log_event(
+                "session.verify_rejected",
+                "Verification rejected due to expired or mismatched challenge",
+                level=logging.WARNING,
+                request_id=request_id,
+                visit_id=body.visit_id,
+                challenge_id=body.challenge_id,
+                status_code=409,
+                reason="challenge_expired_or_mismatch",
+            )
             raise HTTPException(409, "Request the current question and try again.")
         if body.answer.strip() != visit.answer:
+            spike_monitor.record_verification(False)
+            log_event(
+                "session.verify_failed",
+                "Verification answer incorrect",
+                level=logging.WARNING,
+                request_id=request_id,
+                visit_id=body.visit_id,
+                challenge_id=body.challenge_id,
+                status_code=422,
+                reason="incorrect_answer",
+            )
             raise HTTPException(422, "Incorrect answer. Try again.")
         accept(conn, body.visit_id, result)
         visit.answer = None
@@ -369,15 +699,36 @@ def verify_visit(body: Verification, request: Request) -> VisitResult:
         conn.execute("""UPDATE evaluation_records SET verification_outcome='passed',
             verification_seconds=CASE WHEN notice_version='2' THEN max(0, ? - consented_at) END
             WHERE id=(SELECT evaluation_id FROM visits WHERE id=?)""", (now, body.visit_id))
-        return result
+
+    spike_monitor.record_verification(True)
+    log_event(
+        "session.verify_passed",
+        "Verification challenge passed and session accepted",
+        request_id=request_id,
+        visit_id=body.visit_id,
+        action=result.action,
+        challenge_id=body.challenge_id,
+        verification_seconds=round(max(0.0, now - visit.started), 3),
+        bot_score=result.bot_score,
+        threshold=result.threshold,
+    )
+    return result
 
 
 @app.post("/evaluation/withdraw", status_code=204)
-def withdraw(body: Withdrawal) -> Response:
+def withdraw(body: Withdrawal, request: Request) -> Response:
+    request_id = getattr(request.state, "request_id", None)
     evaluation_id = digest(body.deletion_code)
     with database.transaction() as conn:
-        conn.execute("DELETE FROM evaluation_records WHERE id=?", (evaluation_id,))
-        conn.execute("UPDATE visits SET evaluation_id=NULL WHERE evaluation_id=?", (evaluation_id,))
+        deleted_records = conn.execute("DELETE FROM evaluation_records WHERE id=?", (evaluation_id,)).rowcount
+        unlinked_visits = conn.execute("UPDATE visits SET evaluation_id=NULL WHERE evaluation_id=?", (evaluation_id,)).rowcount
+    log_event(
+        "evaluation.withdrawn",
+        "Processed evaluation withdrawal request",
+        request_id=request_id,
+        deleted_records=deleted_records,
+        unlinked_visits=unlinked_visits,
+    )
     return Response(status_code=204)
 
 

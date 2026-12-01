@@ -11,6 +11,8 @@ from sklearn.metrics import confusion_matrix
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import make_pipeline
 
+from logger import log_event
+
 DATASET = Path(__file__).resolve().parent / "dataset" / "captcha_dataset.csv"
 MODEL_PATH = Path(__file__).resolve().parent / "models" / "random_forest.joblib"
 THRESHOLD = 0.6
@@ -28,6 +30,7 @@ FEATURES = [
 
 
 def main():
+    log_event("model.train_started", "Starting Random Forest training", dataset=DATASET.name, threshold=THRESHOLD)
     sessions = pd.read_csv(DATASET)
     inputs = sessions[FEATURES]
     labels = sessions["label"]
@@ -38,6 +41,13 @@ def main():
     )
     validation_x, test_x, validation_y, _test_y = train_test_split(
         held_out_x, held_out_y, test_size=0.50, stratify=held_out_y, random_state=42
+    )
+    log_event(
+        "model.split_summary",
+        "Prepared dataset splits",
+        train_rows=len(train_x),
+        validation_rows=len(validation_x),
+        test_rows=len(test_x),
     )
     print(f"Sessions: {len(train_x)} training, {len(validation_x)} validation, "
           f"{len(test_x)} reserved for the final test.")
@@ -70,6 +80,16 @@ def main():
         temporary_path.replace(MODEL_PATH)
     finally:
         temporary_path.unlink(missing_ok=True)
+    log_event(
+        "model.train_completed",
+        "Trained and saved Random Forest model",
+        model_path=MODEL_PATH.name,
+        threshold=THRESHOLD,
+        validation_humans_passed=int(passed),
+        validation_humans_flagged=int(flagged),
+        validation_bots_missed=int(missed),
+        validation_bots_caught=int(caught),
+    )
     print(f"Saved trained model to {MODEL_PATH}")
 
 

@@ -5,6 +5,9 @@ import type { BrowserMeasurements } from "/static/collector.js";
 
 interface Result {
   status: "accepted" | "pending";
+  decision?: "allow" | "verify";
+  bot_score?: number | null;
+  threshold?: number | null;
   receipt: string | null;
   challenge: { id: string; prompt: string } | null;
   measurements: BrowserMeasurements & { session_duration_s: number; request_frequency: number | null };
@@ -29,14 +32,19 @@ function Enquiry() {
     const request = new AbortController();
     async function start() {
       try {
+        console.info("[passive-captcha] step=visit_start_request", { booking });
         const response = await fetch(booking ? "/session/start?action=booking" : "/session/start", { method: "POST", signal: request.signal });
         if (!response.ok) throw new Error();
         const data = await response.json();
         if (request.signal.aborted) return;
         collector.current = startObservation();
         setVisit(data.visit_id);
+        console.info("[passive-captcha] step=visit_started", { visitId: data.visit_id, booking });
       } catch {
-        if (!request.signal.aborted) setError("Could not start this visit. Open a new enquiry.");
+        if (!request.signal.aborted) {
+          console.warn("[passive-captcha] step=visit_start_failed", { booking });
+          setError("Could not start this visit. Open a new enquiry.");
+        }
       }
     }
     void start();
@@ -59,19 +67,24 @@ function Enquiry() {
     const body = checking
       ? { visit_id: visit, challenge_id: result!.challenge!.id, answer }
       : { visit_id: visit, ...(booking ? { slot: topic } : { service: topic }), measurements: collector.current.snapshot() };
+    const endpoint = checking ? "/session/verify" : booking ? "/session/book" : "/session/submit";
+    console.info("[passive-captcha] step=form_submit", { visitId: visit, endpoint, checking });
     try {
-      const response = await fetch(checking ? "/session/verify" : booking ? "/session/book" : "/session/submit", {
+      const response = await fetch(endpoint, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
       });
       const data = await response.json();
       if (!response.ok) {
+        console.warn("[passive-captcha] step=form_rejected", { visitId: visit, endpoint, status: response.status });
         if (checking && response.status === 409) setRenew(true);
         throw new Error(typeof data.detail === "string" ? data.detail : "Please retry.");
       }
+      console.info("[passive-captcha] step=form_result", { visitId: visit, endpoint, status: data.status, decision: data.decision, botScore: data.bot_score });
       setResult(data);
       setRenew(false);
       setAnswer("");
     } catch (e) {
+      console.warn("[passive-captcha] step=form_error", { visitId: visit, endpoint });
       setError(e instanceof Error ? e.message : "Could not submit. Please retry.");
     } finally {
       setBusy(false);

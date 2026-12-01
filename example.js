@@ -17,6 +17,7 @@ let observation;
 // Your original startup steps are inside this function so errors appear on the page.
 async function startVisit() {
   try {
+    console.info("[passive-captcha] step=visit_start_request");
     const response = await fetch("/session/start", { method: "POST" });
     if (!response.ok) throw new Error();
     visitId = (await response.json()).visit_id;
@@ -25,7 +26,9 @@ async function startVisit() {
     draft.disabled = false;
     button.disabled = false;
     status.textContent = "Visit started.";
+    console.info("[passive-captcha] step=visit_started", { visitId });
   } catch {
+    console.warn("[passive-captcha] step=visit_start_failed");
     status.textContent = "Could not start the visit. Use the link below to try again.";
   }
 }
@@ -39,22 +42,27 @@ form.addEventListener("submit", async (event) => {
   draft.disabled = true;
   observation.stop();
   status.textContent = "Scoring…";
+  const snapshot = observation.snapshot();
+  console.info("[passive-captcha] step=submit_request", { visitId, measurements: snapshot });
   try {
     const response = await fetch("/session/submit", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       // Send the frozen measurements and visit ID. The draft text stays on this page.
-      body: JSON.stringify({ visit_id: visitId, measurements: observation.snapshot() })
+      body: JSON.stringify({ visit_id: visitId, measurements: snapshot })
     });
     if (response.status === 403 || response.status === 410) {
+      console.warn("[passive-captcha] step=submit_rejected", { visitId, status: response.status });
       status.textContent = "Visit unavailable. Start a new visit below.";
       return;
     }
     if (!response.ok) throw new Error();
     const result = await response.json();
+    console.info("[passive-captcha] step=submit_result", { visitId, decision: result.decision, status: result.status, botScore: result.bot_score });
     status.textContent = `Model decision: ${result.decision}. Bot score: ${result.bot_score ?? "unavailable"}.`;
     document.querySelector("#result").textContent = JSON.stringify(result.measurements, null, 2);
   } catch {
+    console.warn("[passive-captcha] step=submit_error", { visitId });
     status.textContent = "Could not retrieve the score. Retry with the same measurements.";
     button.disabled = false;
   }

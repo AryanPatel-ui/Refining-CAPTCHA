@@ -1,0 +1,297 @@
+"""Inspect structured Passive CAPTCHA logs, feature distributions, and bot-swarm spikes."""
+from __future__ import annotations
+
+import argparse
+import json
+import statistics
+from collections import Counter, defaultdict
+from pathlib import Path
+from time import time
+from typing import Any
+
+from logger import LOG_DIR, SPIKE_REQUEST_THRESHOLD, SPIKE_WINDOW_SECONDS
+
+FEATURES = (
+    "session_duration_s",
+    "mouse_movement_count",
+    "avg_mouse_speed",
+    "mouse_direction_changes",
+    "click_count",
+    "avg_click_interval",
+    "avg_key_interval_ms",
+    "scroll_count",
+    "request_frequency",
+)
+
+
+def load_events(log_file: Path, since_minutes: float | None = None) -> list[dict[str, Any]]:
+    if not log_file.exists():
+        return []
+    cutoff = (time() - since_minutes * 60.0) if since_minutes is not None else None
+    events: list[dict[str, Any]] = []
+    with log_file.open("r", encoding="utf-8") as stream:
+        for line in stream:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            ts = record.get("ts")
+            if cutoff is not None and isinstance(ts, (int, float)) and ts < cutoff:
+                continue
+            events.append(record)
+    return events
+
+
+def _summarize_numbers(values: list[float]) -> dict[str, float | int] | None:
+    if not values:
+        return None
+    return {
+        "count": len(values),
+        "min": round(min(values), 4),
+        "median": round(statistics.median(values), 4),
+        "mean": round(statistics.mean(values), 4),
+        "max": round(max(values), 4),
+    }
+
+
+def _evaluate_window(window_events: list[dict[str, Any]], window_seconds: int, spike_threshold: int) -> dict[str, Any]:
+    http_events = [e for e in window_events if e.get("event") in ("http.request", "http.error")]
+    scored_events = [e for e in window_events if e.get("event") in ("session.scored", "predict.scored")]
+    verify_passed = sum(1 for e in window_events if e.get("event") == "session.verify_passed")
+    verify_failed = sum(1 for e in window_events if e.get("event") in ("session.verify_failed", "session.verify_rejected"))
+    rejected_4xx = sum(1 for e in http_events if 400 <= int(e.get("status_code") or 0) < 500)
+
+    verify_required = sum(1 for e in scored_events if e.get("decision") == "verify")
+    allowed = sum(1 for e in scored_events if e.get("decision") == "allow")
+    scored_attempts = verify_required + allowed
+    total_requests = len(http_events)
+
+    if scored_attempts == 0:
+        status = "no_scored_submissions"
+        blocked_pct = None
+    elif allowed == 0 and verify_required > 0:
+        status = "blocked_by_verification"
+        blocked_pct = 100.0
+    elif verify_required > 0:
+        status = "partially_gated"
+        blocked_pct = round(100.0 * verify_required / scored_attempts, 2)
+    else:
+        status = "not_blocked"
+        blocked_pct = 0.0
+
+    timestamps = [e["ts"] for e in window_events if isinstance(e.get("ts"), (int, float))]
+    return {
+        "window_start_ts": min(timestamps) if timestamps else None,
+        "window_end_ts": max(timestamps) if timestamps else None,
+        "window_seconds": window_seconds,
+        "spike_threshold": spike_threshold,
+        "spike_detected": total_requests >= spike_threshold,
+        "total_requests": total_requests,
+        "requests_per_second": round(total_requests / window_seconds, 3),
+        "scored_attempts": scored_attempts,
+        "verify_required": verify_required,
+        "allowed": allowed,
+        "verify_passed": verify_passed,
+        "verify_failed": verify_failed,
+        "rejected_4xx": rejected_4xx,
+        "blocked_by_verification_pct": blocked_pct,
+        "spike_status": status,
+    }
+
+
+def analyze_events(
+    events: list[dict[str, Any]],
+    window_seconds: int = SPIKE_WINDOW_SECONDS,
+    spike_threshold: int = SPIKE_REQUEST_THRESHOLD,
+) -> dict[str, Any]:
+    event_counts = Counter(e.get("event", "unknown") for e in events)
+    http_events = [e for e in events if e.get("event") in ("http.request", "http.error")]
+    status_counts = Counter(str(e.get("status_code")) for e in http_events if e.get("status_code") is not None)
+    latencies = [float(e["duration_ms"]) for e in http_events if isinstance(e.get("duration_ms"), (int, float))]
+
+    scored_events = [e for e in events if e.get("event") in ("session.scored", "predict.scored")]
+    allow_scores = [float(e["bot_score"]) for e in scored_events if e.get("decision") == "allow" and e.get("bot_score") is not None]
+    verify_scores = [float(e["bot_score"]) for e in scored_events if e.get("decision") == "verify" and e.get("bot_score") is not None]
+    outage_count = sum(1 for e in scored_events if e.get("model_available") is False)
+
+    challenged_visits = {
+        e["visit_id"]
+        for e in events
+        if e.get("event") == "session.challenge_issued" and e.get("visit_id")
+    }
+    passed_visits = {
+        e["visit_id"]
+        for e in events
+        if e.get("event") == "session.verify_passed" and e.get("visit_id")
+    }
+    failed_verify_attempts = sum(1 for e in events if e.get("event") == "session.verify_failed")
+
+    feature_summary: dict[str, dict[str, Any]] = {"allow": {}, "verify": {}}
+    for decision in ("allow", "verify"):
+        subset = [e.get("measurements") or {} for e in scored_events if e.get("decision") == decision]
+        for feature in FEATURES:
+            vals = [float(m[feature]) for m in subset if isinstance(m.get(feature), (int, float))]
+            summary = _summarize_numbers(vals)
+            if summary is not None:
+                feature_summary[decision][feature] = summary
+
+    # Sliding window scan over HTTP & scoring events to detect peak traffic and spikes.
+    timeline = sorted(
+        [
+            e
+            for e in events
+            if isinstance(e.get("ts"), (int, float))
+            and e.get("event") in (
+                "http.request",
+                "http.error",
+                "session.scored",
+                "predict.scored",
+                "session.verify_passed",
+                "session.verify_failed",
+                "session.verify_rejected",
+            )
+        ],
+        key=lambda e: e["ts"],
+    )
+
+    peak_window = None
+    spike_windows: list[dict[str, Any]] = []
+    if timeline:
+        left = 0
+        best_requests = -1
+        for right in range(len(timeline)):
+            if right + 1 < len(timeline) and timeline[right + 1]["ts"] == timeline[right]["ts"]:
+                continue
+            while timeline[right]["ts"] - timeline[left]["ts"] > window_seconds:
+                left += 1
+            window_slice = timeline[left : right + 1]
+            http_count = sum(1 for e in window_slice if e.get("event") in ("http.request", "http.error"))
+            if http_count > best_requests:
+                best_requests = http_count
+                peak_window = _evaluate_window(window_slice, window_seconds, spike_threshold)
+
+        # Also group into fixed buckets of window_seconds to list distinct spike periods.
+        buckets: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for event in timeline:
+            bucket = int(event["ts"] // window_seconds)
+            buckets[bucket].append(event)
+        for bucket in sorted(buckets):
+            summary = _evaluate_window(buckets[bucket], window_seconds, spike_threshold)
+            if summary["spike_detected"]:
+                spike_windows.append(summary)
+
+    spike_alerts_logged = event_counts.get("spike.detected", 0)
+    overall_scored = len(scored_events)
+    overall_verify = sum(1 for e in scored_events if e.get("decision") == "verify")
+    overall_allow = sum(1 for e in scored_events if e.get("decision") == "allow")
+
+    return {
+        "total_events": len(events),
+        "event_counts": dict(sorted(event_counts.items())),
+        "http": {
+            "total_requests": len(http_events),
+            "status_counts": dict(sorted(status_counts.items())),
+            "latency_ms": _summarize_numbers(latencies),
+        },
+        "scoring": {
+            "total_scored": overall_scored,
+            "allowed": overall_allow,
+            "verify_required": overall_verify,
+            "model_outages": outage_count,
+            "allow_score_stats": _summarize_numbers(allow_scores),
+            "verify_score_stats": _summarize_numbers(verify_scores),
+        },
+        "verification": {
+            "challenged_visits": len(challenged_visits),
+            "verified_visits": len(challenged_visits & passed_visits),
+            "unverified_visits": len(challenged_visits - passed_visits),
+            "failed_attempts": failed_verify_attempts,
+        },
+        "features_by_decision": feature_summary,
+        "spike_analysis": {
+            "window_seconds": window_seconds,
+            "spike_threshold": spike_threshold,
+            "spike_alerts_logged": spike_alerts_logged,
+            "spike_bucket_count": len(spike_windows),
+            "peak_window": peak_window,
+            "spike_buckets": spike_windows,
+        },
+    }
+
+
+def format_report(report: dict[str, Any], log_file: Path) -> str:
+    lines = [
+        f"Log file: {log_file}",
+        f"Total logged events: {report['total_events']}",
+        "",
+        "=== HTTP Requests ===",
+        f"Total requests: {report['http']['total_requests']} | Status codes: {report['http']['status_counts'] or '{}'}",
+    ]
+    if report["http"]["latency_ms"]:
+        lat = report["http"]["latency_ms"]
+        lines.append(
+            f"Latency (ms): min={lat['min']} median={lat['median']} mean={lat['mean']} max={lat['max']}"
+        )
+
+    lines.extend(["", "=== Pipeline Steps (Event Counts) ==="])
+    for event_name, count in report["event_counts"].items():
+        lines.append(f"  {event_name:<34} {count}")
+
+    scoring = report["scoring"]
+    verif = report["verification"]
+    lines.extend([
+        "",
+        "=== Scoring & Verification Summary ===",
+        f"Scored sessions: {scoring['total_scored']} | Allowed: {scoring['allowed']} | Verify required: {scoring['verify_required']} | Outages: {scoring['model_outages']}",
+        f"Challenged visits: {verif['challenged_visits']} | Passed verification: {verif['verified_visits']} | Unverified/abandoned: {verif['unverified_visits']} | Failed attempts: {verif['failed_attempts']}",
+    ])
+
+    lines.extend(["", "=== Feature Averages by Decision (Improvise / Tune Threshold) ==="])
+    for decision in ("allow", "verify"):
+        feats = report["features_by_decision"][decision]
+        if not feats:
+            lines.append(f"  [{decision}] no samples")
+            continue
+        summary_parts = [f"{name}={stats['mean']} (med={stats['median']})" for name, stats in feats.items()]
+        lines.append(f"  [{decision}] " + ", ".join(summary_parts))
+
+    spike = report["spike_analysis"]
+    peak = spike["peak_window"]
+    lines.extend([
+        "",
+        "=== Bot Swarm / Spike Check ===",
+        f"Rule: >= {spike['spike_threshold']} requests in {spike['window_seconds']}s | Logged spike.detected alerts: {spike['spike_alerts_logged']}",
+    ])
+    if peak is None:
+        lines.append("No HTTP/scoring traffic recorded yet.")
+    else:
+        lines.extend([
+            f"Peak window: {peak['total_requests']} requests ({peak['requests_per_second']} req/s) | Spike detected: {peak['spike_detected']}",
+            f"During peak: scored={peak['scored_attempts']}, verify_required={peak['verify_required']}, allowed={peak['allowed']}, rejected_4xx={peak['rejected_4xx']}, verify_passed={peak['verify_passed']}, verify_failed={peak['verify_failed']}",
+            f"Blocked/gated by verification: {peak['blocked_by_verification_pct']}% | Verdict: {peak['spike_status']}",
+        ])
+    return "\n".join(lines)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Inspect Passive CAPTCHA logs and check bot-swarm spike gating.")
+    parser.add_argument("--log-file", type=Path, default=LOG_DIR / "events.jsonl", help="Path to events.jsonl")
+    parser.add_argument("--since-minutes", type=float, default=None, help="Only inspect events from the last N minutes")
+    parser.add_argument("--window-seconds", type=int, default=SPIKE_WINDOW_SECONDS, help="Spike window duration in seconds")
+    parser.add_argument("--spike-threshold", type=int, default=SPIKE_REQUEST_THRESHOLD, help="Requests per window to treat as a spike")
+    parser.add_argument("--json", action="store_true", help="Output analysis as JSON")
+    args = parser.parse_args()
+
+    events = load_events(args.log_file, since_minutes=args.since_minutes)
+    report = analyze_events(events, window_seconds=args.window_seconds, spike_threshold=args.spike_threshold)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(format_report(report, args.log_file))
+
+
+if __name__ == "__main__":
+    main()

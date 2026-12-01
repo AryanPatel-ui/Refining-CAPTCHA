@@ -2,9 +2,16 @@
 
 import csv
 import math
+import sys
 from pathlib import Path
 from random import Random
 from tempfile import NamedTemporaryFile
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from logger import log_event
 
 OUTPUT = Path(__file__).with_name("captcha_dataset.csv")
 SESSIONS_PER_CLASS = 5_000
@@ -80,6 +87,12 @@ def session(rng, label):
 
 
 def main():
+    log_event(
+        "dataset.build_started",
+        "Generating synthetic CAPTCHA dataset",
+        sessions_per_class=SESSIONS_PER_CLASS,
+        output=OUTPUT.name,
+    )
     rng = Random(42)
     rows = [session(rng, label) for label in (0, 1) for _ in range(SESSIONS_PER_CLASS)]
     rng.shuffle(rows)
@@ -88,6 +101,13 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
     Path(stream.name).replace(OUTPUT)
+    log_event(
+        "dataset.build_completed",
+        f"Wrote {len(rows):,} synthetic sessions to {OUTPUT.name}",
+        total_rows=len(rows),
+        sessions_per_class=SESSIONS_PER_CLASS,
+        output=OUTPUT.name,
+    )
     print(f"Wrote {len(rows):,} synthetic sessions to {OUTPUT.name}")
 
 

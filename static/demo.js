@@ -21,6 +21,7 @@ consent.addEventListener("change", () => {
 
 async function startVisit() {
   try {
+    console.info("[passive-captcha] step=visit_start_request");
     const response = await fetch("/session/start", { method: "POST" });
     if (!response.ok) throw new Error();
     visitId = (await response.json()).visit_id;
@@ -29,7 +30,9 @@ async function startVisit() {
     lookup.disabled = false;
     button.disabled = false;
     statusText.textContent = "Visit started.";
+    console.info("[passive-captcha] step=visit_started", { visitId });
   } catch {
+    console.warn("[passive-captcha] step=visit_start_failed");
     statusText.textContent = "Could not start the visit.";
     document.querySelector("#restart").hidden = false;
   }
@@ -38,6 +41,7 @@ async function startVisit() {
 service.addEventListener("change", () => { serviceDetails.textContent = ""; });
 lookup.addEventListener("click", async () => {
   service.disabled = lookup.disabled = button.disabled = true;
+  console.info("[passive-captcha] step=service_lookup_request", { visitId, service: service.value });
   try {
     const response = await fetch("/session/service", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -45,7 +49,9 @@ lookup.addEventListener("click", async () => {
     });
     if (!response.ok) throw new Error();
     serviceDetails.textContent = (await response.json()).description;
+    console.info("[passive-captcha] step=service_lookup_success", { visitId, service: service.value });
   } catch {
+    console.warn("[passive-captcha] step=service_lookup_failed", { visitId, service: service.value });
     serviceDetails.textContent = "Details unavailable. You can still submit your enquiry.";
   } finally {
     service.disabled = lookup.disabled = button.disabled = false;
@@ -62,6 +68,7 @@ form.addEventListener("submit", async (event) => {
   collector.stop();
   snapshot ??= collector.snapshot();
   statusText.textContent = "Scoring your visit…";
+  console.info("[passive-captcha] step=submit_request", { visitId, service: service.value, evaluationOptIn: consent.checked, measurements: snapshot });
   try {
     const response = await fetch("/session/submit", {
       method: "POST",
@@ -70,14 +77,17 @@ form.addEventListener("submit", async (event) => {
         evaluation_opt_in: consent.checked, deletion_code: deletionCode })
     });
     if ([403, 410, 422].includes(response.status)) {
+      console.warn("[passive-captcha] step=submit_rejected", { visitId, status: response.status });
       statusText.textContent = "This visit cannot be submitted. Start a new visit.";
       document.querySelector("#restart").hidden = false;
       return;
     }
     if (!response.ok) throw new Error();
     const result = await response.json();
+    console.info("[passive-captcha] step=submit_result", { visitId, decision: result.decision, status: result.status, botScore: result.bot_score, threshold: result.threshold });
     showResult(result);
   } catch {
+    console.warn("[passive-captcha] step=submit_error", { visitId });
     statusText.textContent = "Could not get a score. Retry with the same measurements.";
     button.textContent = "Retry submission";
     button.disabled = false;
@@ -118,6 +128,7 @@ function showResult(result) {
 
 async function sendVerification(path, body, control) {
   control.disabled = true;
+  console.info("[passive-captcha] step=verification_request", { visitId, path });
   try {
     const response = await fetch(path, {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -125,9 +136,11 @@ async function sendVerification(path, body, control) {
     });
     const result = await response.json();
     if (response.ok) {
+      console.info("[passive-captcha] step=verification_response", { visitId, path, status: result.status, decision: result.decision });
       showResult(result);
       return;
     }
+    console.warn("[passive-captcha] step=verification_rejected", { visitId, path, httpStatus: response.status });
     statusText.textContent = typeof result.detail === "string" ? result.detail : "Check your answer.";
     if (response.status === 410 || response.status === 403) {
       verification.hidden = true;
@@ -143,6 +156,7 @@ async function sendVerification(path, body, control) {
       answer.select();
     }
   } catch {
+    console.warn("[passive-captcha] step=verification_error", { visitId, path });
     statusText.textContent = "Connection interrupted. Please retry.";
   } finally {
     control.disabled = false;
