@@ -58,7 +58,7 @@ function Enquiry() {
     setError("");
     const body = checking
       ? { visit_id: visit, challenge_id: result!.challenge!.id, answer }
-      : { visit_id: visit, ...(booking ? {slot: topic} : {service: topic}), measurements: collector.current.snapshot() };
+      : { visit_id: visit, ...(booking ? { slot: topic } : { service: topic }), measurements: collector.current.snapshot() };
     try {
       const response = await fetch(checking ? "/session/verify" : booking ? "/session/book" : "/session/submit", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
@@ -85,17 +85,17 @@ function Enquiry() {
     {result?.status === "accepted"
       ? <section role="status"><h2>{booking ? "Booking confirmed" : "Submission accepted"}</h2><p>Receipt: {result.receipt}</p></section>
       : <form onSubmit={submit}>
-          {result?.challenge
-            ? !renew && <><label htmlFor="answer">{result.challenge.prompt}</label>
-                <input id="answer" ref={answerField} inputMode="numeric" required autoComplete="off"
-                  value={answer} onChange={e => setAnswer(e.target.value)} /></>
-            : <><label htmlFor="topic">{booking ? "Appointment window" : "Enquiry topic"}</label>
-                <select id="topic" disabled={!visit || frozen} value={topic} onChange={e => setTopic(e.target.value)}>
-                  {booking ? <><option value="morning">Morning</option><option value="afternoon">Afternoon</option></> : <><option value="appointment">Appointment information</option>
-                  <option value="status">Enquiry follow-up</option></>}
-                </select></>}
-          <button disabled={!visit || busy}>{renew ? "Get current question" : result ? "Check answer" : booking ? "Book appointment" : "Submit enquiry"}</button>
-        </form>}
+        {result?.challenge
+          ? !renew && <><label htmlFor="answer">{result.challenge.prompt}</label>
+            <input id="answer" ref={answerField} inputMode="numeric" required autoComplete="off"
+              value={answer} onChange={e => setAnswer(e.target.value)} /></>
+          : <><label htmlFor="topic">{booking ? "Appointment window" : "Enquiry topic"}</label>
+            <select id="topic" disabled={!visit || frozen} value={topic} onChange={e => setTopic(e.target.value)}>
+              {booking ? <><option value="morning">Morning</option><option value="afternoon">Afternoon</option></> : <><option value="appointment">Appointment information</option>
+                <option value="status">Enquiry follow-up</option></>}
+            </select></>}
+        <button disabled={!visit || busy}>{renew ? "Get current question" : result ? "Check answer" : booking ? "Book appointment" : "Submit enquiry"}</button>
+      </form>}
     {booking && <p><a href="/demo">Service enquiries</a></p>}
     {error && <p role="alert">{error}</p>}
     {result && <details><summary>View session measurements</summary><pre>{JSON.stringify(result.measurements, null, 2)}</pre></details>}
