@@ -1,9 +1,11 @@
 import asyncio
 import logging
+import os
 from hashlib import file_digest, sha256
 from contextlib import suppress
 
 import database
+import inspect_logs
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,7 +16,7 @@ from typing import Annotated, Literal
 
 import joblib
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeFloat, NonNegativeInt, model_validator
@@ -173,6 +175,28 @@ def about():
         "project": "My First FastAPI Project",
         "status": "running"
     }
+
+
+@app.get("/admin/report", include_in_schema=False)
+def admin_report(request: Request, response: Response, mode: Literal["recent", "latest", "summary"],
+                 limit: Annotated[int, Query(ge=1, le=5000)] = 100,
+                 since_minutes: Annotated[float | None, Query(gt=0, allow_inf_nan=False)] = None,
+                 window_seconds: Annotated[int, Query(ge=1)] = inspect_logs.SPIKE_WINDOW_SECONDS,
+                 spike_threshold: Annotated[int, Query(ge=1)] = inspect_logs.SPIKE_REQUEST_THRESHOLD):
+    token = os.getenv("CAPTCHA_REPORT_TOKEN")
+    if not token:
+        raise HTTPException(404)
+    supplied = request.headers.get("authorization", "").encode()
+    if not compare_digest(supplied, f"Bearer {token}".encode()):
+        raise HTTPException(401, "Invalid report credentials.")
+    response.headers["Cache-Control"] = "no-store"
+    if mode == "latest":
+        return inspect_logs.latest_visit(database.DB_PATH)
+    log_file = inspect_logs.LOG_DIR / "events.jsonl"
+    if mode == "recent":
+        return inspect_logs.recent_visits(log_file, limit, since_minutes)
+    events = inspect_logs.load_events(log_file, since_minutes)
+    return inspect_logs.analyze_events(events, window_seconds=window_seconds, spike_threshold=spike_threshold)
 
 @app.get("/v1/model")
 def model_info(request: Request):

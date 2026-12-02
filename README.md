@@ -4,7 +4,7 @@ This academic project explores whether a website can let a visit proceed or ask 
 
 **Current status:** A trained Random Forest scores sessions offline. It achieved **96.60% accuracy on 1,500 held-out synthetic visits**. FastAPI serves predictions through `POST /predict`. The [local demo](http://127.0.0.1:8000/demo) scores a live form submission and displays all nine measurements. FastAPI issues a demo receipt immediately for allowed visits and after verification for flagged visits.
 
-[Architecture, requirement evidence and presentation walkthrough](SUBMISSION.md)
+[Architecture, requirement evidence and presentation walkthrough](learnings/SUBMISSION.md)
 
 ## Run locally
 
@@ -24,6 +24,46 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8000 --no-access-log
 
 Open the [interactive API docs](http://127.0.0.1:8000/docs) to try `POST /predict`, `GET /`, and `GET /about`. For a prediction, submit the nine measurements as JSON and use `null` for unavailable values. The response includes the bot score, saved threshold, and an `allow` or `verify` decision.
 
+## Deploy on Render
+
+Create a Python **Web Service** from this repository and leave the root directory blank. FastAPI serves the frontend and loads the trained model included in the repository. [Render FastAPI guide](https://render.com/docs/deploy-fastapi)
+
+| Render setting | Value |
+|---|---|
+| Build command | `python -m pip install -r learnings/requirements.txt` |
+| Start command | `python -m uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1 --no-access-log` |
+| Health check path | `/` |
+| Environment variable | `PYTHON_VERSION=3.14.0` |
+
+For hosted reporting, generate a private token with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Save it in the service's **Environment** settings as `CAPTCHA_REPORT_TOKEN`. Keep the token out of Git and browser code. Deploy the revision containing the reporting endpoint.
+
+On a paid instance, mount a persistent disk at `/opt/render/project/src/private-data` and set `CAPTCHA_LOG_DIR=/opt/render/project/src/private-data/logs`. This preserves the SQLite file and event logs across redeploys. A free instance can run the demo with temporary storage. Copy the public HTTPS URL from the service dashboard. [Render disk setup](https://render.com/docs/disks)
+
+## Score examples and check hosted visits
+
+From the project folder on your Mac, replace the example address below with your Render service URL. Use the base address without a page path. At the hidden prompt, paste the same report token you saved on Render and press Enter.
+
+```zsh
+export APP_URL='https://YOUR-SERVICE.onrender.com'
+read -rs 'CAPTCHA_REPORT_TOKEN?Paste your Render report token and press Enter: '
+echo
+export CAPTCHA_REPORT_TOKEN
+
+curl -fsS "$APP_URL/v1/model" | python3 -m json.tool
+open "$APP_URL/contacts"
+```
+
+Check the model version and threshold, then click **Score this visit** on the contacts page. For the interactive API documentation, open `/docs` on the same service.
+
+| Command | What it does |
+|---|---|
+| `python3 abc.py` | Samples distinct bot-labeled CSV rows and sends their measurements to the server for scoring. Set the sample count with `BATCH_SIZE` in `abc.py`. |
+| `python3 inspect_logs.py --last-visits 100` | Lists up to 100 retained browser sessions and standalone API scores, newest first. Batch predictions appear as `api-score`. |
+| `python3 inspect_logs.py --latest-visit` | Shows the newest unexpired browser session in SQLite, including its verification status. |
+| `python3 inspect_logs.py --since-minutes 10` | Summarizes recent events, scoring decisions and verification outcomes. |
+
+Only hosted reports require the token. A 401 means the report credentials were rejected. For a 404, check that the deployed revision includes `/admin/report` and that Render has `CAPTCHA_REPORT_TOKEN` set. To switch back to local testing in the same terminal, run `unset APP_URL`. Scoring then uses `127.0.0.1:8000`, and reports read local files.
+
 ## Verify the installation
 
 With the virtual environment active, run the backend suite and collector test:
@@ -33,7 +73,7 @@ python -m unittest discover -s tests -v
 node --test tests/collector.test.mjs
 ```
 
-Node is needed for the collector test and optional React rebuild. The included browser bundle runs directly from FastAPI. Open the [enquiry](http://127.0.0.1:8000/demo) and the [booking form](http://127.0.0.1:8000/demo/booking), then follow the [reviewer walkthrough](SUBMISSION.md#five-minute-presentation).
+Node is needed for the collector test and optional React rebuild. The included browser bundle runs directly from FastAPI. Open the [enquiry](http://127.0.0.1:8000/demo) and the [booking form](http://127.0.0.1:8000/demo/booking), then follow the [reviewer walkthrough](learnings/SUBMISSION.md#five-minute-presentation).
 
 ## Dataset and training
 
@@ -63,7 +103,7 @@ Short visits and visits with no mouse movement accounted for 41 of the 51 test e
 1. **Prediction API (implemented).** FastAPI loads the saved pipeline at startup and scores individual sessions.
 2. **Browser demo (implemented).** Open `/demo` to start a visit, interact with the form, then submit to see the score and decision. The server combines seven browser measurements with duration and request frequency. Visitors can submit an enquiry directly or first look up service details. The request rate counts each successful service lookup plus the first enquiry submission, divided by elapsed seconds. Starting a visit, loading assets, verification, and submission retries are excluded. SQLite keeps operational visit state for 30 minutes from start, including across restarts. Each tab has its own visit, and a retry returns the first successful result.
 3. **Authorization and verification (local demo).** Below the saved cutoff, the server accepts the submission and issues a receipt. At or above the cutoff, or if scoring is unavailable, the visitor answers a labeled arithmetic question using `POST /session/verify`. The question expires after five minutes. Requesting a fresh question preserves the submission. Retries return the same receipt for the visit. The arithmetic question demonstrates the flow; production bot resistance needs independent evaluation.
-4. **Storage.** SQLite persists visits and receipts locally. An unchecked opt-in enables a separate 30-day evaluation copy. Visitors can withdraw it using their private deletion code. See the [privacy inventory and retention rules](PRIVACY.md). Move shared session state to PostgreSQL if deployment needs multiple server processes.
+4. **Storage.** SQLite persists visits and receipts locally. Visitors can opt in to a separate 30-day evaluation copy. Visitors can withdraw it using their private deletion code. See the [privacy inventory and retention rules](learnings/PRIVACY.md). Move shared session state to PostgreSQL if deployment needs multiple server processes.
 5. **End-to-end and real-session testing.** Exercise the allow and verify paths, including short, touch, and keyboard-only visits. Evaluate real-session performance and test whether another observation improves uncertain decisions.
 
 The [project checklist](learnings/remaining.md) tracks implementation tasks. The [learning notes](learnings/learnings.txt) explain the dataset and model decisions in plain language.
@@ -90,4 +130,4 @@ After changing the React source, run `npm ci --prefix frontend` and `npm run bui
 
 ## Protecting a second action
 
-The [appointment booking demo](http://127.0.0.1:8000/demo/booking) creates a visit-bound SQLite booking after authorization. Enquiry and booking use the same scorer and verification flow. See the [versioned backend contract and device check record](BACKEND-CONTRACT.md) for the endpoints, input units, integration example, outage handling and model replacement procedure.
+The [appointment booking demo](http://127.0.0.1:8000/demo/booking) creates a visit-bound SQLite booking after authorization. Enquiry and booking use the same scorer and verification flow. See the [versioned backend contract and device check record](learnings/BACKEND-CONTRACT.md) for the endpoints, input units, integration example, outage handling and model replacement procedure.

@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+from http.client import HTTPSConnection, HTTPException
+from urllib.parse import urlencode, urlsplit
 import sqlite3
 import statistics
 from collections import Counter, defaultdict
@@ -348,6 +351,27 @@ def recent_visits(log_file: Path, limit: int, since_minutes: float | None) -> li
     return rows
 
 
+def hosted_report(base_url, params):
+    target = urlsplit(base_url)
+    if target.scheme != "https" or not target.hostname or target.username or target.password or target.path.strip("/") or target.query or target.fragment:
+        raise SystemExit("Use the HTTPS service URL without a page path.")
+    token = os.getenv("CAPTCHA_REPORT_TOKEN")
+    if not token:
+        raise SystemExit("Set CAPTCHA_REPORT_TOKEN to your service's report token.")
+    conn = HTTPSConnection(target.hostname, target.port, timeout=90)
+    try:
+        conn.request("GET", "/admin/report?" + urlencode(params),
+                     headers={"Authorization": f"Bearer {token}"})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise SystemExit(f"Hosted report returned HTTP {response.status}. Check the deployment and report token.")
+        return json.load(response)
+    except (OSError, HTTPException, ValueError) as exc:
+        raise SystemExit(f"Could not read hosted report: {exc}") from None
+    finally:
+        conn.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Inspect Passive CAPTCHA logs and check bot-swarm spike gating.")
     parser.add_argument("--log-file", type=Path, default=LOG_DIR / "events.jsonl", help="Path to events.jsonl")
@@ -358,12 +382,19 @@ def main() -> None:
     visits = parser.add_mutually_exclusive_group()
     visits.add_argument("--latest-visit", action="store_true", help="Show the newest unexpired visit in the local database")
     visits.add_argument("--last-visits", type=int, metavar="N", help="Show the last N visits and standalone API scores in retained event logs")
+    parser.add_argument("--base-url", default=os.getenv("APP_URL"), help="Hosted HTTPS service URL (default: APP_URL)")
     args = parser.parse_args()
+    params = {}
+    if args.since_minutes is not None:
+        params["since_minutes"] = args.since_minutes
 
     if args.last_visits is not None:
         if args.last_visits < 1:
             parser.error("--last-visits requires a positive count")
-        rows = recent_visits(args.log_file, args.last_visits, args.since_minutes)
+        if args.base_url:
+            rows = hosted_report(args.base_url, dict(params, mode="recent", limit=args.last_visits))
+        else:
+            rows = recent_visits(args.log_file, args.last_visits, args.since_minutes)
         if args.json:
             print(json.dumps(rows, indent=2))
         else:
@@ -376,7 +407,7 @@ def main() -> None:
         return
 
     if args.latest_visit:
-        visit = latest_visit(DB_PATH)
+        visit = hosted_report(args.base_url, {"mode": "latest"}) if args.base_url else latest_visit(DB_PATH)
         if args.json:
             print(json.dumps(visit, indent=2))
         elif visit is None:
@@ -386,12 +417,16 @@ def main() -> None:
                 print(f"{field}: {value if value is not None else 'unavailable'}")
         return
 
-    events = load_events(args.log_file, since_minutes=args.since_minutes)
-    report = analyze_events(events, window_seconds=args.window_seconds, spike_threshold=args.spike_threshold)
+    if args.base_url:
+        report = hosted_report(args.base_url, dict(params, mode="summary", window_seconds=args.window_seconds,
+                                                  spike_threshold=args.spike_threshold))
+    else:
+        events = load_events(args.log_file, since_minutes=args.since_minutes)
+        report = analyze_events(events, window_seconds=args.window_seconds, spike_threshold=args.spike_threshold)
     if args.json:
         print(json.dumps(report, indent=2))
     else:
-        print(format_report(report, args.log_file))
+        print(format_report(report, args.base_url or args.log_file))
 
 
 if __name__ == "__main__":
