@@ -1,8 +1,34 @@
 # Passive CAPTCHA Replacement System
 
+## Red team assessment (2 December 2026)
+
+This assessment reviewed the local source and sent automated HTTP requests to the deployed service at `https://refining-captcha.onrender.com`. The tests used the public scoring API and the normal visit flow (`POST /session/start`, optional `POST /session/service`, `POST /session/submit`, and `POST /session/verify`). Each visit kept its visit cookie. No project code or model files were changed. The Chrome UI test was started, but its automation connection failed before a result could be confirmed; the measured outcomes below are HTTP client results, not Chrome browser results.
+
+**Result:** automated clients obtained accepted receipts both by sending measurement profiles that the model allowed and by solving the verification question after being flagged. The project therefore does not currently prevent automated use of the protected enquiry action. These small, controlled probes measure bypass behavior, not real-world detection accuracy.
+
+| Automated request pattern | Duration | Bot score | Outcome | Protection result |
+| --- | ---: | ---: | --- | --- |
+| Zero mouse movement, no clicks, direct submission | 0.205 s | 0.55 | Accepted | Bypass |
+| Zero mouse movement, one click, direct submission | 3.25 s | 0.40 | Accepted | Bypass |
+| Client-supplied humanlike aggregates, direct submission | 5.33 s | 0.045 | Accepted | Bypass |
+| 100 movements, speed 5000 px/s, 1 ms click and key intervals | 2.24 s | 0.115 | Accepted | Bypass |
+| 200 movements, zero direction changes | 2.34 s | 0.225 | Accepted | Bypass |
+| Zero movement plus two successful service lookups | 2.54 s | 0.675 | Verification required | Scoring flagged this pattern |
+| Zero movement plus three successful service lookups | Short visit | 0.72 | Verification required, then accepted | Verification bypass |
+
+For the last visit, the response asked `What is 7 plus 3?`. An automated wrong answer (`999`) returned HTTP 422. The computed answer (`10`) then returned HTTP 200 and an accepted receipt. The challenge has no attempt limit or lockout. A flagged score therefore does not stop a client that can read and answer the question.
+
+Before access controls were added, the public `POST /v1/predict` endpoint was also queried with five synthetic profiles. All returned `allow`: zero activity at 5 s and 0.2 requests/s scored 0.24; humanlike activity at 40 s scored 0.04; a 0.2 s profile with 100 movements, speed 5000 px/s, 1 ms intervals, 10 scrolls, and 5 requests/s scored 0.425; straight movement at 20 s with 200 movements and zero turns scored 0.155; and a slow 120 s profile scored 0.03. These are score-only requests: they do not issue a receipt, but expose a way to tune payloads against the model.
+
+The server computes session duration and request frequency itself, but accepts seven browser interaction aggregates from the request body. Validation checks nonnegative values and a few internal relationships; it cannot establish whether the reported mouse, click, key, or scroll activity actually occurred. Speed and acceleration were not separately measured by the collector: `avg_mouse_speed` is the only speed feature, and acceleration is not a model input. The extreme-speed and straight-path tests above probe the available motion summaries rather than raw trajectories.
+
+**First fix:** replace the one-digit arithmetic challenge with a verification step that is independently resistant to automation, and enforce server-side limits on attempts and visit creation. Next, treat browser aggregates as forgeable, restrict or rate-limit the public score oracle, and evaluate the model on independently labeled real browser sessions before using its synthetic-data accuracy as a security claim. Request spike logging currently observes traffic; it does not block these requests.
+
+Relevant implementation: `static/collector.js` creates the seven browser aggregates; `main.py` validates them in `BrowserMeasurements`, combines them with server-side duration and request frequency in `submit_action`, issues the arithmetic prompt in `issue_challenge`, and checks answers in `verify_visit`.
+
 This academic project explores whether a website can let a visit proceed or ask for verification using signals such as mouse movement, click timing, and request frequency. It is inspired by UIDAI's passive CAPTCHA replacement problem statement.
 
-**Current status:** A trained Random Forest scores sessions offline. It achieved **96.60% accuracy on 1,500 held-out synthetic visits**. FastAPI serves predictions through `POST /predict`. The [local demo](http://127.0.0.1:8000/demo) scores a live form submission and displays all nine measurements. FastAPI issues a demo receipt immediately for allowed visits and after verification for flagged visits.
+**Current status:** A trained Random Forest scores sessions offline. It achieved **96.60% accuracy on 1,500 held-out synthetic visits**. FastAPI scores submissions inside the enquiry and booking session handlers. The [local demo](http://127.0.0.1:8000/demo) scores a live form submission and displays all nine measurements. FastAPI issues a demo receipt immediately for allowed visits and after verification for flagged visits.
 
 [Architecture, requirement evidence and presentation walkthrough](learnings/SUBMISSION.md)
 
@@ -22,7 +48,7 @@ To start the existing API:
 python -m uvicorn main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-Open the [interactive API docs](http://127.0.0.1:8000/docs) to try `POST /predict`, `GET /`, and `GET /about`. For a prediction, submit the nine measurements as JSON and use `null` for unavailable values. The response includes the bot score, saved threshold, and an `allow` or `verify` decision.
+Open the [interactive API docs](http://127.0.0.1:8000/docs) to explore the routes. Scoring requires an active, cookie-bound visit. The server combines seven submitted measurements with its own duration and request frequency.
 
 ## Deploy on Render
 
@@ -57,8 +83,8 @@ Check the model version and threshold, then click **Score this visit** on the co
 
 | Command | What it does |
 |---|---|
-| `python3 abc.py` | Samples distinct bot-labeled CSV rows and sends their measurements to the server for scoring. Set the sample count with `BATCH_SIZE` in `abc.py`. |
-| `python3 inspect_logs.py --last-visits 100` | Lists up to 100 retained browser sessions and standalone API scores, newest first. Batch predictions appear as `api-score`. |
+| `python3 abc.py` | Opens Chrome and submits one contacts form using its JavaScript collector. Install Google Chrome and run `python3 -m pip install playwright` first. |
+| `python3 inspect_logs.py --last-visits 100` | Lists up to 100 retained browser sessions and standalone API scores, newest first. Historical standalone predictions appear as `api-score`. |
 | `python3 inspect_logs.py --latest-visit` | Shows the newest unexpired browser session in SQLite, including its verification status. |
 | `python3 inspect_logs.py --since-minutes 10` | Summarizes recent events, scoring decisions and verification outcomes. |
 

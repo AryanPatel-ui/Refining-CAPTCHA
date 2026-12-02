@@ -176,8 +176,13 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual((contract["contract_version"], len(contract["features"])), ("1.0", 9))
         self.assertEqual(len(contract["model_version"]), 64)
         values = result["measurements"]
-        self.assertEqual(self.client.post("/v1/predict", json=values).json(),
-                         self.client.post("/predict", json=values).json())
+        for route in ("/predict", "/v1/predict"):
+            with patch.dict("os.environ", CAPTCHA_PREDICT_TOKEN="test-score-key"):
+                for headers in ({}, {"Authorization": "Bearer test-score-key"}):
+                    self.assertEqual(self.client.post(route, json=values, headers=headers).status_code, 404)
+        response = self.client.post("/session/book", json=dict(
+            visit_id=visit, slot="afternoon", measurements=values))
+        self.assertEqual(response.status_code, 422)
 
     def test_compatible_artifact_swap(self):
         import joblib
@@ -189,11 +194,12 @@ class VerificationTests(unittest.TestCase):
         with patch.object(main, "MODEL_PATH", replacement):
             isolated = FastAPI(lifespan=main.lifespan)
             isolated.add_api_route("/v1/model", main.model_info)
-            isolated.add_api_route("/v1/predict", main.predict, methods=["POST"])
+            isolated.add_api_route("/session/start", main.start_visit, methods=["POST"])
+            isolated.add_api_route("/session/submit", main.submit_visit, methods=["POST"])
             with TestClient(isolated) as client:
                 metadata = client.get("/v1/model").json()
                 self.assertNotEqual(metadata["model_version"], main.app.state.model_version)
                 self.assertEqual(metadata["threshold"], 0)
-                response = client.post("/v1/predict", json=dict(
-                    self.measurements, session_duration_s=20, request_frequency=0.05))
+                visit = client.post("/session/start").json()["visit_id"]
+                response = client.post("/session/submit", json=dict(visit_id=visit, measurements=self.measurements))
                 self.assertEqual(response.json()["decision"], "verify")

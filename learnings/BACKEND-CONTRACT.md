@@ -2,7 +2,7 @@
 
 ## Score a complete session
 
-Read `GET /v1/model` for the contract version, SHA-256 model file version, current threshold and input order. `POST /v1/predict` (also available as `/predict`) scores a JSON object with all nine fields. Use JSON numbers, whole numbers for counts, and explicit null for unavailable measurements. All defined values must be finite and nonnegative. Extra fields are rejected. JSON key order is flexible; the server arranges columns using the artifact's feature list.
+Read `GET /v1/model` for the contract version, SHA-256 model file version, current threshold and input order. Scoring runs inside the protected action handlers. The table describes the internal model inputs.
 
 | Current model column order | Unit and value |
 |---|---|
@@ -15,14 +15,6 @@ Read `GET /v1/model` for the contract version, SHA-256 model file version, curre
 | avg_key_interval_ms | Milliseconds between non-repeat key presses. Null with fewer than two. |
 | scroll_count | Count of document scroll events. |
 | request_frequency | Eligible application requests/second. Null exactly when duration is zero. |
-
-Example request from the portal backend:
-
-```json
-{"session_duration_s":20,"mouse_movement_count":0,"avg_mouse_speed":null,"mouse_direction_changes":0,"click_count":1,"avg_click_interval":null,"avg_key_interval_ms":null,"scroll_count":0,"request_frequency":0.05}
-```
-
-The response contains `bot_score` (the trained model's class-1 score), `threshold`, and `decision`. The default artifact returns `verify` at or above 0.6 and `allow` below. Invalid measurements return 422. Missing model or unavailable scoring returns 503. A standalone score creates no authorization or receipt.
 
 ## Protect an action
 

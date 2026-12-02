@@ -1,45 +1,9 @@
+"""Submit one contacts form through the browser collector and visit pipeline."""
 
 import argparse
-import csv
-import json
 import os
-import random
 import sys
 from datetime import datetime
-from pathlib import Path
-from urllib.error import URLError
-from urllib.request import Request, urlopen
-
-
-BATCH_SIZE = 90
-
-def score_bot_examples(base_url):
-    dataset = Path(__file__).resolve().parent / "dataset" / "captcha_dataset.csv"
-    with dataset.open(newline="") as stream:
-        candidates = [(i, row) for i, row in enumerate(csv.DictReader(stream)) if row["label"] == "1"]
-    if len(candidates) < BATCH_SIZE:
-        sys.exit(f"Need {BATCH_SIZE} labeled bot rows, found {len(candidates)}.")
-    rows = random.sample(candidates, BATCH_SIZE)
-
-    print("Dataset row index | Bot score | Decision")
-    flagged = 0
-    for index, row in rows:
-        measurements = {
-            name: json.loads(value) if value else None
-            for name, value in row.items() if name != "label"
-        }
-        request = Request(f"{base_url}/v1/predict",
-                          data=json.dumps(measurements).encode(),
-                          headers={"Content-Type": "application/json"})
-        try:
-            with urlopen(request, timeout=90) as response:
-                prediction = json.load(response)
-        except (URLError, TimeoutError) as exc:
-            sys.exit(f"Scoring row {index} failed: {exc}. Check the FastAPI server at {base_url}.")
-        decision = prediction["decision"]
-        flagged += decision == "verify"
-        print(f"{index:17} | {prediction['bot_score']:9.3f} | {decision}")
-    print(f"Flagged {flagged} of {len(rows)} labeled bots.")
 
 
 def browser_visit(base_url):
@@ -74,12 +38,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     base_url = args.base_url.rstrip("/")
     print(f"Scoring server: {base_url}", flush=True)
-    if args.browser:
+    try:
         from playwright.sync_api import Error
-
-        try:
-            browser_visit(base_url)
-        except Error as exc:
-            sys.exit(f"Could not complete the local browser test: {exc}")
-    else:
-        score_bot_examples(base_url)
+    except ImportError:
+        sys.exit("Install Playwright with python -m pip install playwright and install Google Chrome.")
+    try:
+        browser_visit(base_url)
+    except Error as exc:
+        sys.exit(f"Could not complete the browser test: {exc}")

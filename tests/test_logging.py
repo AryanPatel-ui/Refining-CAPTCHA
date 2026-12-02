@@ -99,15 +99,7 @@ class LoggingAndSpikeTests(unittest.TestCase):
                 200,
             )
 
-            # 3. Standalone /v1/predict + /v1/model + purge
             self.assertEqual(client.get("/v1/model").status_code, 200)
-            self.assertEqual(
-                client.post(
-                    "/v1/predict",
-                    json={**self.bot_measurements, "session_duration_s": 5.0, "request_frequency": 0.2},
-                ).status_code,
-                200,
-            )
             self.query("UPDATE visits SET started=0 WHERE id=?", visit_allow)
             database.purge()
 
@@ -134,7 +126,6 @@ class LoggingAndSpikeTests(unittest.TestCase):
             "session.verify_failed",
             "session.verify_passed",
             "model.info",
-            "predict.scored",
             "db.purge",
             "app.shutdown",
         }

@@ -215,49 +215,6 @@ def model_info(request: Request):
             "threshold": artifact["threshold"] if artifact else None}
 
 
-@app.post("/v1/predict")
-@app.post("/predict")
-def predict(session: SessionMeasurements, request: Request) -> Prediction:
-    request_id = getattr(request.state, "request_id", None)
-    try:
-        prediction = score_session(session, request.app.state.model)
-    except HTTPException:
-        spike_monitor.record_decision("verify", model_available=False)
-        log_event(
-            "predict.unavailable",
-            "Standalone scoring unavailable because model is missing",
-            level=logging.WARNING,
-            request_id=request_id,
-            path=request.url.path,
-        )
-        raise
-    except (ValueError, RuntimeError, KeyError) as exc:
-        spike_monitor.record_decision("verify", model_available=False)
-        log_event(
-            "predict.failed",
-            "Standalone scoring failed",
-            level=logging.ERROR,
-            request_id=request_id,
-            path=request.url.path,
-            error_type=type(exc).__name__,
-        )
-        raise HTTPException(503, "Scoring unavailable.") from None
-
-    spike_monitor.record_decision(prediction.decision, model_available=True)
-    log_event(
-        "predict.scored",
-        f"Standalone prediction decision={prediction.decision}",
-        request_id=request_id,
-        path=request.url.path,
-        model_version=request.app.state.model_version,
-        bot_score=prediction.bot_score,
-        threshold=prediction.threshold,
-        decision=prediction.decision,
-        measurements=session.model_dump(),
-    )
-    return prediction
-
-
 def score_session(session: SessionMeasurements, artifact) -> Prediction:
     if artifact is None:
         raise HTTPException(status_code=503, detail="Model unavailable. Run train.py and restart the API.")
