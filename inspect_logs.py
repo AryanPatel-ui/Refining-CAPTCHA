@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import statistics
 from collections import Counter, defaultdict
+from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from time import time
 from typing import Any
 
 from logger import LOG_DIR, SPIKE_REQUEST_THRESHOLD, SPIKE_WINDOW_SECONDS
+from database import DB_PATH, VISIT_TTL
 
 FEATURES = (
     "session_duration_s",
@@ -276,6 +280,74 @@ def format_report(report: dict[str, Any], log_file: Path) -> str:
     return "\n".join(lines)
 
 
+def latest_visit(path: Path) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    now = time()
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+        row = conn.execute(
+            "SELECT started, action, result, challenge_expires FROM visits "
+            "WHERE started > ? ORDER BY started DESC, rowid DESC LIMIT 1",
+            (now - VISIT_TTL,),
+        ).fetchone()
+    if row is None:
+        return None
+    started, action, raw_result, expires = row
+    result = json.loads(raw_result) if raw_result else {}
+    if not result:
+        verification = "no decision yet"
+    elif result["decision"] == "allow":
+        verification = "not required"
+    elif result["status"] == "accepted":
+        verification = "passed"
+    elif now >= expires:
+        verification = "challenge expired"
+    else:
+        verification = "pending"
+    return {
+        "started": datetime.fromtimestamp(started).astimezone().isoformat(timespec="seconds"),
+        "action": action,
+        "decision": result.get("decision"),
+        "bot_score": result.get("bot_score"),
+        "verification": verification,
+    }
+
+
+def recent_visits(log_file: Path, limit: int, since_minutes: float | None) -> list[dict]:
+    starts = {}
+    scores = {}
+    # Newer files can contain scores for visits started before rotation.
+    for index in range(6):
+        path = log_file if index == 0 else log_file.with_name(f"{log_file.name}.{index}")
+        for event in reversed(load_events(path, since_minutes)):
+            if event.get("event") == "predict.scored" and event.get("request_id"):
+                key = ("prediction", event["request_id"])
+                starts.setdefault(key, event)
+                scores.setdefault(key, event)
+                continue
+            visit_id = event.get("visit_id")
+            if not visit_id:
+                continue
+            if event.get("event") == "session.scored":
+                scores.setdefault(visit_id, event)
+            elif event.get("event") == "session.started":
+                starts.setdefault(visit_id, event)
+        if len(starts) >= limit:
+            break
+    rows = []
+    for visit_id, start in sorted(starts.items(), key=lambda item: item[1]["ts"], reverse=True)[:limit]:
+        result = scores.get(visit_id, {})
+        score = result.get("bot_score")
+        decision = result.get("decision")
+        verdict = "no model score"
+        if score is not None and decision in ("allow", "verify"):
+            verdict = "likely human" if decision == "allow" else "suspected bot"
+        rows.append(dict(started=datetime.fromtimestamp(start["ts"]).astimezone().isoformat(timespec="seconds"),
+                         action="api-score" if start["event"] == "predict.scored" else start.get("action"),
+                         bot_score=score, decision=decision, verdict=verdict))
+    return rows
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Inspect Passive CAPTCHA logs and check bot-swarm spike gating.")
     parser.add_argument("--log-file", type=Path, default=LOG_DIR / "events.jsonl", help="Path to events.jsonl")
@@ -283,7 +355,36 @@ def main() -> None:
     parser.add_argument("--window-seconds", type=int, default=SPIKE_WINDOW_SECONDS, help="Spike window duration in seconds")
     parser.add_argument("--spike-threshold", type=int, default=SPIKE_REQUEST_THRESHOLD, help="Requests per window to treat as a spike")
     parser.add_argument("--json", action="store_true", help="Output analysis as JSON")
+    visits = parser.add_mutually_exclusive_group()
+    visits.add_argument("--latest-visit", action="store_true", help="Show the newest unexpired visit in the local database")
+    visits.add_argument("--last-visits", type=int, metavar="N", help="Show the last N visits and standalone API scores in retained event logs")
     args = parser.parse_args()
+
+    if args.last_visits is not None:
+        if args.last_visits < 1:
+            parser.error("--last-visits requires a positive count")
+        rows = recent_visits(args.log_file, args.last_visits, args.since_minutes)
+        if args.json:
+            print(json.dumps(rows, indent=2))
+        else:
+            print(f"{len(rows)} visits and standalone API scores, newest first")
+            print(f"{'STARTED':25}  {'ACTION':10}  {'SCORE':6}  {'DECISION':8}  MODEL VERDICT")
+            for row in rows:
+                score = row["bot_score"]
+                print(f"{row['started']:25}  {row['action'] or '-':10}  {str(score) if score is not None else '-':6}  "
+                      f"{row['decision'] or '-':8}  {row['verdict']}")
+        return
+
+    if args.latest_visit:
+        visit = latest_visit(DB_PATH)
+        if args.json:
+            print(json.dumps(visit, indent=2))
+        elif visit is None:
+            print("No visit started in the last 30 minutes.")
+        else:
+            for field, value in visit.items():
+                print(f"{field}: {value if value is not None else 'unavailable'}")
+        return
 
     events = load_events(args.log_file, since_minutes=args.since_minutes)
     report = analyze_events(events, window_seconds=args.window_seconds, spike_threshold=args.spike_threshold)
