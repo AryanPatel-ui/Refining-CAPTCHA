@@ -3,3 +3,8 @@
 /frontend/node_modules/
 
 /logs/
+
+__pycache__/
+*.pyc
+.DS_Store
+.venv/
