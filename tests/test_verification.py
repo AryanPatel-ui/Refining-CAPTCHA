@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 import main
 import database
 import logger as app_logger
+import security
 
 
 class VerificationTests(unittest.TestCase):
@@ -45,6 +46,37 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(result["status"], "accepted")
         self.assertTrue(result["receipt"])
         self.assertEqual(self.submit(0.9, visit)[1], result)
+
+    def test_production_verification_is_required_even_for_low_scores(self):
+        config = {"site_key": "site", "secret": "private", "hostname": "example.com"}
+        visit = self.client.post("/session/start").json()["visit_id"]
+        body = {"visit_id": visit, "measurements": self.measurements}
+        with patch.object(main.app.state, "turnstile", config), patch.object(
+                security, "verify_turnstile", side_effect=lambda token, action, cfg: token == "valid") as verified:
+            self.assertEqual(self.client.post("/session/submit", json=body).status_code, 403)
+            model = main.app.state.model["pipeline"]
+            with patch.object(model, "predict_proba", return_value=np.array([[0.1, 0.9]])):
+                accepted = self.client.post("/session/submit", json={
+                    **body, "turnstile_token": "valid"})
+            self.assertEqual(accepted.status_code, 200)
+            self.assertEqual(accepted.json()["status"], "accepted")
+            self.assertIsNone(accepted.json()["bot_score"])
+            self.assertIsNone(accepted.json()["challenge"])
+            self.assertEqual(verified.call_count, 2)
+            verified.assert_any_call("valid", "enquiry", config)
+            second = self.client.post("/session/start").json()["visit_id"]
+            self.assertEqual(self.client.post("/session/submit", json={
+                "visit_id": second, "measurements": self.measurements,
+                "turnstile_token": "valid"}).status_code, 403)
+            self.assertEqual(self.client.post("/session/verify", json={
+                "visit_id": visit, "challenge_id": visit, "answer": "2"}).status_code, 404)
+
+    def test_wrong_answers_are_limited_per_visit(self):
+        visit, pending = self.submit(0.9)
+        body = {"visit_id": visit, "challenge_id": pending["challenge"]["id"], "answer": "wrong"}
+        for _ in range(5):
+            self.assertEqual(self.client.post("/session/verify", json=body).status_code, 422)
+        self.assertEqual(self.client.post("/session/verify", json=body).status_code, 429)
 
     def test_pending_and_single_receipt(self):
         visit, result = self.submit(0.6)

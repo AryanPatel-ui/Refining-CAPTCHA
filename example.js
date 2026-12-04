@@ -1,4 +1,5 @@
 import { startObservation } from "/static/collector.js";
+import { setupTurnstile } from "/static/turnstile.js";
 
 // Added: these elements are supplied by the page that loads this module.
 const form = document.querySelector("#contact-form");
@@ -13,6 +14,7 @@ const status = document.querySelector("#status");
 // Declaring them with const inside startVisit() would hide them from the handler.
 let visitId;
 let observation;
+let turnstile;
 
 // Your original startup steps are inside this function so errors appear on the page.
 async function startVisit() {
@@ -20,7 +22,10 @@ async function startVisit() {
     console.info("[passive-captcha] step=visit_start_request");
     const response = await fetch("/session/start", { method: "POST" });
     if (!response.ok) throw new Error();
-    visitId = (await response.json()).visit_id;
+    const started = await response.json();
+    visitId = started.visit_id;
+    turnstile = await setupTurnstile(document.querySelector("#turnstile-check"),
+      started.turnstile_site_key, "enquiry");
     observation = startObservation();
     // Enable the form only after we have the visit ID and a running collector.
     draft.disabled = false;
@@ -38,6 +43,10 @@ async function startVisit() {
 form.addEventListener("submit", async (event) => {
   event.preventDefault(); // Keep the page open while FastAPI processes the request.
   if (!observation || button.disabled) return;
+  if (turnstile && !turnstile.getToken()) {
+    status.textContent = "Complete the verification check before submitting.";
+    return;
+  }
   button.disabled = true;
   draft.disabled = true;
   observation.stop();
@@ -49,8 +58,15 @@ form.addEventListener("submit", async (event) => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       // Send the frozen measurements and visit ID. The draft text stays on this page.
-      body: JSON.stringify({ visit_id: visitId, measurements: snapshot })
+      body: JSON.stringify({ visit_id: visitId, measurements: snapshot,
+        turnstile_token: turnstile?.getToken() })
     });
+    if (response.status === 403 && turnstile) {
+      turnstile.reset();
+      status.textContent = "Verification expired or failed. Complete the check and retry.";
+      button.disabled = false;
+      return;
+    }
     if (response.status === 403 || response.status === 410) {
       console.warn("[passive-captcha] step=submit_rejected", { visitId, status: response.status });
       status.textContent = "Visit unavailable. Start a new visit below.";

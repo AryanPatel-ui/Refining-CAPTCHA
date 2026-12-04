@@ -35,6 +35,13 @@ _EVENT_LOGGER_NAME = "passive_captcha.events"
 _APP_LOGGER_NAME = "passive_captcha"
 
 
+class PrivateRotatingFileHandler(RotatingFileHandler):
+    def _open(self):
+        stream = super()._open()
+        os.fchmod(stream.fileno(), 0o600)
+        return stream
+
+
 def _sanitize(value: Any) -> Any:
     """Recursively strip or redact sensitive fields before logging."""
     if isinstance(value, dict):
@@ -216,6 +223,7 @@ def configure_logging(log_dir: Path | None = None, level: str | None = None, con
 
     with _CONFIG_LOCK:
         target_dir.mkdir(parents=True, exist_ok=True)
+        target_dir.chmod(0o700)
         events_path = target_dir / "events.jsonl"
         app_log_path = target_dir / "app.log"
 
@@ -224,7 +232,7 @@ def configure_logging(log_dir: Path | None = None, level: str | None = None, con
         app_logger.propagate = False
         _close_handlers(app_logger)
 
-        app_file = RotatingFileHandler(app_log_path, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")
+        app_file = PrivateRotatingFileHandler(app_log_path, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")
         app_file.setLevel(resolved_level)
         app_file.setFormatter(AppFormatter())
         app_logger.addHandler(app_file)
@@ -240,7 +248,7 @@ def configure_logging(log_dir: Path | None = None, level: str | None = None, con
         event_logger.propagate = False
         _close_handlers(event_logger)
 
-        events_file = RotatingFileHandler(events_path, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")
+        events_file = PrivateRotatingFileHandler(events_path, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")
         events_file.setLevel(resolved_level)
         events_file.setFormatter(JsonLineFormatter())
         event_logger.addHandler(events_file)

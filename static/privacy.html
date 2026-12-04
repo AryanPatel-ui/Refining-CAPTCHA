@@ -10,6 +10,7 @@
 <h2>Optional evaluation</h2>
 <p>The unchecked box on the form lets you choose to keep a separate copy for model evaluation for up to 30 days. Both choices use the same scoring and verification. The copy contains the nine measurements, model version, score, cutoff, decision, verification outcome, elapsed time to complete verification if requested, and consent time and notice version. A separate human/bot label stays empty unless independently established. Receipt IDs and cookie secrets are excluded.</p>
 <p>Expired records are removed on startup and during a once-per-minute cleanup while the demo runs. If the server is off, cleanup resumes at startup. This local project creates no database backups. Hosting logs and operator-created copies need separate controls before deployment.</p>
+<p>Operational logs contain visit identifiers, selected actions, scores and decisions, but not the full measurement vector. They rotate by file size and can outlive the database record or evaluation withdrawal. A configured production deployment loads Cloudflare Turnstile and sends its verification token to Cloudflare for validation; Cloudflare may process browser and network information under its own terms.</p>
 <h2>Delete your evaluation copy</h2>
 <p>Save the private code shown when you opt in. You may use it here even after your visit expires. Deletion leaves the current visit usable until it expires. Without the code the copy expires automatically.</p>
 <form id="withdraw"><label for="code">Private deletion code</label>
