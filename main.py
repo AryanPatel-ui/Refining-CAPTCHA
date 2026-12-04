@@ -169,14 +169,6 @@ def home():
     return {"message": "Hello, FastAPI!"}
 
 
-@app.get("/about")
-def about():
-    return {
-        "project": "My First FastAPI Project",
-        "status": "running"
-    }
-
-
 @app.get("/admin/report", include_in_schema=False)
 def admin_report(request: Request, response: Response, mode: Literal["recent", "latest", "summary"],
                  limit: Annotated[int, Query(ge=1, le=5000)] = 100,
