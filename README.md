@@ -39,7 +39,7 @@ From the project root, create a Python environment and install the project depen
 ```bash
 python3.14 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r learnings/requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 To start the existing API:
@@ -56,7 +56,7 @@ Create a Python **Web Service** from this repository and leave the root director
 
 | Render setting | Value |
 |---|---|
-| Build command | `python -m pip install -r learnings/requirements.txt` |
+| Build command | `python -m pip install -r requirements.txt` |
 | Start command | `python -m uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1 --no-access-log` |
 | Health check path | `/` |
 | Environment variable | `PYTHON_VERSION=3.14.0` |
