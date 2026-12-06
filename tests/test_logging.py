@@ -1,6 +1,7 @@
 """Tests for structured step logging, privacy redaction, and bot-swarm spike analysis."""
 from contextlib import ExitStack
 import json
+import stat
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -107,6 +108,9 @@ class LoggingAndSpikeTests(unittest.TestCase):
         app_log_path = self.log_dir / "app.log"
         self.assertTrue(events_path.exists())
         self.assertTrue(app_log_path.exists())
+        self.assertEqual(stat.S_IMODE(self.log_dir.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(events_path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(app_log_path.stat().st_mode), 0o600)
 
         events = inspect_logs.load_events(events_path)
         event_names = {e["event"] for e in events}
@@ -135,6 +139,7 @@ class LoggingAndSpikeTests(unittest.TestCase):
         scored_visit_ids = {e.get("visit_id") for e in events if e.get("event") == "session.scored"}
         self.assertIn(visit_allow, scored_visit_ids)
         self.assertIn(visit_verify, scored_visit_ids)
+        self.assertTrue(all("measurements" not in e for e in events if e.get("event") == "session.scored"))
 
         # Privacy check: deletion code, evaluation digest, cookies, and raw answers must not be logged.
         raw_jsonl = events_path.read_text(encoding="utf-8")

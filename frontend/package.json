@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && esbuild src/enquiry.tsx --bundle --minify --format=esm --external:/static/collector.js --outfile=../static/react-enquiry.js"
+    "build": "tsc --noEmit && esbuild src/enquiry.tsx --bundle --minify --format=esm --external:/static/collector.js --external:/static/turnstile.js --outfile=../static/react-enquiry.js"
   },
   "dependencies": { "react": "^19.0.0", "react-dom": "^19.0.0" },
   "devDependencies": { "@types/react": "^19.0.0", "@types/react-dom": "^19.0.0", "esbuild": "^0.25.0", "typescript": "^5.8.0" }

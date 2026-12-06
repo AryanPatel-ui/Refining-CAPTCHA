@@ -6,6 +6,7 @@ from contextlib import suppress
 
 import database
 import inspect_logs
+import security
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,13 +30,13 @@ MODEL_PATH = Path(__file__).resolve().parent / "models" / "random_forest.joblib"
 class BrowserMeasurements(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
-    mouse_movement_count: NonNegativeInt
-    avg_mouse_speed: NonNegativeFloat | None
-    mouse_direction_changes: NonNegativeInt
-    click_count: NonNegativeInt
-    avg_click_interval: NonNegativeFloat | None
-    avg_key_interval_ms: NonNegativeFloat | None
-    scroll_count: NonNegativeInt
+    mouse_movement_count: Annotated[NonNegativeInt, Field(le=100000)]
+    avg_mouse_speed: Annotated[NonNegativeFloat, Field(le=100000)] | None
+    mouse_direction_changes: Annotated[NonNegativeInt, Field(le=100000)]
+    click_count: Annotated[NonNegativeInt, Field(le=100000)]
+    avg_click_interval: Annotated[NonNegativeFloat, Field(le=10000000)] | None
+    avg_key_interval_ms: Annotated[NonNegativeFloat, Field(le=10000000)] | None
+    scroll_count: Annotated[NonNegativeInt, Field(le=100000)]
 
     @model_validator(mode="after")
     def check_measurements(self):
@@ -67,6 +68,7 @@ class Prediction(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.turnstile = security.turnstile_config()
     log_dir = configure_logging()
     spike_monitor.reset()
     log_event("app.startup", "Starting Passive CAPTCHA API", log_dir=str(log_dir))
@@ -169,14 +171,6 @@ def home():
     return {"message": "Hello, FastAPI!"}
 
 
-@app.get("/about")
-def about():
-    return {
-        "project": "My First FastAPI Project",
-        "status": "running"
-    }
-
-
 @app.get("/admin/report", include_in_schema=False)
 def admin_report(request: Request, response: Response, mode: Literal["recent", "latest", "summary"],
                  limit: Annotated[int, Query(ge=1, le=5000)] = 100,
@@ -212,7 +206,7 @@ def model_info(request: Request):
     )
     return {"contract_version": "1.0", "model_version": request.app.state.model_version,
             "features": artifact["features"] if artifact else None,
-            "threshold": artifact["threshold"] if artifact else None}
+            "threshold": artifact["threshold"] if artifact and not request.app.state.turnstile else None}
 
 
 def score_session(session: SessionMeasurements, artifact) -> Prediction:
@@ -244,6 +238,7 @@ def react_demo():
 
 VISIT_TTL = database.VISIT_TTL
 DeletionCode = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+VisitId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{22}$", max_length=22)]
 
 
 class Withdrawal(BaseModel):
@@ -258,7 +253,7 @@ SERVICE_DETAILS = {
 
 
 class ServiceLookup(BaseModel):
-    visit_id: str
+    visit_id: VisitId
     service: Service
 
 
@@ -268,8 +263,9 @@ Slot = Literal["morning", "afternoon"]
 
 class SubmissionBase(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    visit_id: str
+    visit_id: VisitId
     measurements: BrowserMeasurements
+    turnstile_token: Annotated[str, Field(max_length=2048)] | None = None
     evaluation_opt_in: bool = Field(default=False, strict=True)
     deletion_code: DeletionCode | None = None
 
@@ -288,9 +284,9 @@ class Challenge(BaseModel):
 
 
 class Verification(BaseModel):
-    visit_id: str
-    challenge_id: str
-    answer: str
+    visit_id: VisitId
+    challenge_id: VisitId
+    answer: Annotated[str, Field(max_length=32)]
 
 
 class VisitResult(BaseModel):
@@ -318,6 +314,8 @@ class Visit:
 @app.post("/session/start")
 def start_visit(request: Request, response: Response, action: Action = "enquiry"):
     request_id = getattr(request.state, "request_id", None)
+    if not database.consume_limit(f"start:{client_key(request)}", 30, time()):
+        raise HTTPException(429, "Too many visits. Try again shortly.")
     visit_id = token_urlsafe(16)
     cookie_value = token_urlsafe(24)
     with database.transaction() as conn:
@@ -330,11 +328,17 @@ def start_visit(request: Request, response: Response, action: Action = "enquiry"
                         secure=request.url.scheme == "https")
     response.headers["Cache-Control"] = "no-store"
     log_event("session.started", "Visit session started", request_id=request_id, visit_id=visit_id, action=action)
-    return {"visit_id": visit_id}
+    config = request.app.state.turnstile
+    return {"visit_id": visit_id, "turnstile_site_key": config["site_key"] if config else None}
 
 
 def digest(value: str) -> str:
     return sha256(value.encode()).hexdigest()
+
+
+def client_key(request: Request) -> str:
+    # Do not trust a caller-supplied X-Forwarded-For header here.
+    return digest(request.client.host if request.client else "unknown")
 
 
 def owned_visit(conn, request: Request, visit_id: str, now: float, action: Action | None = None) -> Visit:
@@ -401,6 +405,12 @@ def accept(conn, visit_id: str, result: VisitResult):
     result.challenge = None
 
 
+def public_result(result: VisitResult, secure_mode: bool) -> VisitResult:
+    if not secure_mode:
+        return result
+    return result.model_copy(update={"bot_score": None, "threshold": None})
+
+
 @app.post("/session/service")
 def lookup_service(body: ServiceLookup, request: Request):
     request_id = getattr(request.state, "request_id", None)
@@ -445,6 +455,18 @@ def submit_action(body: SubmissionBase, request: Request, action: Action,
                   service: Service | None = None, slot: Slot | None = None) -> VisitResult:
     request_id = getattr(request.state, "request_id", None)
     state = request.app.state
+    if not database.consume_limit(f"submit:{client_key(request)}", 60, time()):
+        raise HTTPException(429, "Too many submissions. Try again shortly.")
+    if state.turnstile:
+        with database.transaction() as conn:
+            existing = owned_visit(conn, request, body.visit_id, time(), action).result
+        if existing is not None and existing.status == "pending":
+            raise HTTPException(409, "Start a new visit for production verification.")
+        if existing is None:
+            if not security.verify_turnstile(body.turnstile_token, action, state.turnstile):
+                raise HTTPException(403, "Verification failed. Refresh the check and try again.")
+            if not database.use_verified_token(digest(body.turnstile_token), time()):
+                raise HTTPException(403, "Verification already used. Refresh the check and try again.")
     with database.transaction() as conn:
         now = time()
         visit = owned_visit(conn, request, body.visit_id, now, action)
@@ -483,7 +505,7 @@ def submit_action(body: SubmissionBase, request: Request, action: Action,
                     status=visit.result.status,
                     decision=visit.result.decision,
                 )
-            return visit.result
+            return public_result(visit.result, bool(state.turnstile))
 
         if body.evaluation_opt_in and not body.deletion_code:
             log_event(
@@ -533,7 +555,7 @@ def submit_action(body: SubmissionBase, request: Request, action: Action,
             bot_score=prediction.bot_score if prediction else None,
             threshold=prediction.threshold if prediction else None,
         )
-        if result.decision == "allow":
+        if result.decision == "allow" or state.turnstile:
             accept(conn, body.visit_id, result)
         else:
             issue_challenge(visit, result, now)
@@ -575,7 +597,6 @@ def submit_action(body: SubmissionBase, request: Request, action: Action,
         service=service,
         slot=slot,
         lookup_count=visit.lookup_count,
-        measurements=measurements.model_dump(),
         model_available=model_available,
         model_version=state.model_version if prediction else None,
         bot_score=result.bot_score,
@@ -583,14 +604,14 @@ def submit_action(body: SubmissionBase, request: Request, action: Action,
         decision=result.decision,
         status=result.status,
     )
-    if result.decision == "allow":
+    if result.status == "accepted":
         log_event(
             "session.accepted",
             "Session accepted immediately by passive score",
             request_id=request_id,
             visit_id=body.visit_id,
             action=action,
-            via="model_allow",
+            via="turnstile" if state.turnstile else "model_allow",
             bot_score=result.bot_score,
             threshold=result.threshold,
         )
@@ -617,12 +638,23 @@ def submit_action(body: SubmissionBase, request: Request, action: Action,
             decision=result.decision,
             verification_outcome="pending" if result.challenge else "not_requested",
         )
-    return result
+    return public_result(result, bool(state.turnstile))
 
 
 @app.post("/session/verify")
 def verify_visit(body: Verification, request: Request) -> VisitResult:
     request_id = getattr(request.state, "request_id", None)
+    if request.app.state.turnstile:
+        raise HTTPException(404, "Arithmetic verification is disabled.")
+    with database.transaction() as conn:
+        prior = owned_visit(conn, request, body.visit_id, time())
+        if prior.result is not None and prior.result.status == "accepted":
+            return prior.result
+    if not database.consume_limit(f"verify-ip:{client_key(request)}", 120, time()):
+        raise HTTPException(429, "Too many verification attempts. Try again shortly.")
+    if body.answer.strip() != prior.answer and not database.consume_limit(
+            f"verify-visit:{body.visit_id}", 5, time(), VISIT_TTL):
+        raise HTTPException(429, "Too many attempts for this visit.")
     with database.transaction() as conn:
         now = time()
         visit = owned_visit(conn, request, body.visit_id, now)

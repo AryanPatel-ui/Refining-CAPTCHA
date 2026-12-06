@@ -1,5 +1,22 @@
 # Passive CAPTCHA Replacement System
 
+## Production protection
+
+The arithmetic question and untrusted browser measurements remain an academic demo. For a protected deployment, create a Cloudflare Turnstile widget for the exact public hostname and set these Render environment variables:
+
+```text
+CAPTCHA_ENV=production
+CAPTCHA_TURNSTILE_SITE_KEY=<public widget site key>
+CAPTCHA_TURNSTILE_SECRET=<private server secret>
+CAPTCHA_TURNSTILE_HOSTNAME=<public hostname without scheme>
+```
+
+Production startup fails if these values are missing. The browser examples render Turnstile when configured, and every new enquiry or booking requires a token validated by Cloudflare's Siteverify endpoint. The server checks the returned hostname and action, rejects reused token hashes, and issues an accepted receipt only after validation. A failed or unavailable verification service fails closed. This adds a third-party check to every submission, so the production flow is no longer purely passive. See the [Turnstile client](https://developers.cloudflare.com/turnstile/get-started/client-side-rendering/) and [server validation](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/) documentation.
+
+SQLite limits each application peer to 30 new visits and 60 submissions per minute; demo arithmetic verification permits at most five incorrect answers per visit and 120 attempts per peer per minute. Configure an edge rate limit as well, particularly behind a reverse proxy where peers may share the same address. The local demo has no Turnstile credentials and still uses arithmetic verification; do not deploy it as an anti-bot gate.
+
+Production API responses omit exact bot scores and the model threshold. Structured logs omit raw measurement vectors by default and are created with private permissions. Log events still have size-based rotation rather than a fixed retention period; deployment operators must set retention and access controls for forwarded logs.
+
 ## Red team assessment (2 December 2026)
 
 This assessment reviewed the local source and sent automated HTTP requests to the deployed service at `https://refining-captcha.onrender.com`. The tests used the public scoring API and the normal visit flow (`POST /session/start`, optional `POST /session/service`, `POST /session/submit`, and `POST /session/verify`). Each visit kept its visit cookie. No project code or model files were changed. The Chrome UI test was started, but its automation connection failed before a result could be confirmed; the measured outcomes below are HTTP client results, not Chrome browser results.
@@ -39,7 +56,7 @@ From the project root, create a Python environment and install the project depen
 ```bash
 python3.14 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r learnings/requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 To start the existing API:
@@ -56,7 +73,7 @@ Create a Python **Web Service** from this repository and leave the root director
 
 | Render setting | Value |
 |---|---|
-| Build command | `python -m pip install -r learnings/requirements.txt` |
+| Build command | `python -m pip install -r requirements.txt` |
 | Start command | `python -m uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1 --no-access-log` |
 | Health check path | `/` |
 | Environment variable | `PYTHON_VERSION=3.14.0` |
@@ -84,6 +101,8 @@ Check the model version and threshold, then click **Score this visit** on the co
 | Command | What it does |
 |---|---|
 | `python3 abc.py` | Opens Chrome and submits one contacts form using its JavaScript collector. Install Google Chrome and run `python3 -m pip install playwright` first. |
+| `python3 abc.py --count 30` | Samples 30 distinct sets of browser measurements from labeled bot rows and submits each through a fresh local test session. Uses the project dependencies and temporary storage. |
+| `python3 abc.py --probe-bypass` | Sends three forged interaction profiles through the real model in an isolated local test app. It simulates visit duration, prints the decision and receipt status, and does not test production Turnstile. |
 | `python3 inspect_logs.py --last-visits 100` | Lists up to 100 retained browser sessions and standalone API scores, newest first. Historical standalone predictions appear as `api-score`. |
 | `python3 inspect_logs.py --latest-visit` | Shows the newest unexpired browser session in SQLite, including its verification status. |
 | `python3 inspect_logs.py --since-minutes 10` | Summarizes recent events, scoring decisions and verification outcomes. |

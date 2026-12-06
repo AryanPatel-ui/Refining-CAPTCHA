@@ -1,10 +1,11 @@
 /private-data/
-
 /frontend/node_modules/
-
 /logs/
+
 __pycache__/
 *.pyc
 *.pyo
+.DS_Store
+.venv/
 venv/
 .env

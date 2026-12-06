@@ -1,4 +1,5 @@
 import { startObservation } from "./collector.js";
+import { setupTurnstile } from "./turnstile.js";
 
 let collector;
 const form = document.querySelector("#demo-form");
@@ -8,6 +9,7 @@ const lookup = document.querySelector("#lookup");
 const serviceDetails = document.querySelector("#service-details");
 const statusText = document.querySelector("#status");
 let visitId;
+let turnstile;
 let snapshot;
 const consent = document.querySelector("#consent");
 let deletionCode;
@@ -24,7 +26,10 @@ async function startVisit() {
     console.info("[passive-captcha] step=visit_start_request");
     const response = await fetch("/session/start", { method: "POST" });
     if (!response.ok) throw new Error();
-    visitId = (await response.json()).visit_id;
+    const started = await response.json();
+    visitId = started.visit_id;
+    turnstile = await setupTurnstile(document.querySelector("#turnstile-check"),
+      started.turnstile_site_key, "enquiry");
     collector = startObservation();
     service.disabled = false;
     lookup.disabled = false;
@@ -61,6 +66,10 @@ lookup.addEventListener("click", async () => {
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!visitId || button.disabled) return;
+  if (turnstile && !turnstile.getToken()) {
+    statusText.textContent = "Complete the verification check before submitting.";
+    return;
+  }
   button.disabled = true;
   service.disabled = true;
   lookup.disabled = true;
@@ -74,8 +83,15 @@ form.addEventListener("submit", async (event) => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ visit_id: visitId, measurements: snapshot, service: service.value,
-        evaluation_opt_in: consent.checked, deletion_code: deletionCode })
+        evaluation_opt_in: consent.checked, deletion_code: deletionCode,
+        turnstile_token: turnstile?.getToken() })
     });
+    if (response.status === 403 && turnstile) {
+      turnstile.reset();
+      statusText.textContent = "Verification expired or failed. Complete the check and retry.";
+      button.disabled = false;
+      return;
+    }
     if ([403, 410, 422].includes(response.status)) {
       console.warn("[passive-captcha] step=submit_rejected", { visitId, status: response.status });
       statusText.textContent = "This visit cannot be submitted. Start a new visit.";
