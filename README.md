@@ -2,7 +2,7 @@
 
 ## Production protection
 
-The arithmetic question and untrusted browser measurements remain an academic demo. For a protected deployment, create a Cloudflare Turnstile widget for the exact public hostname and set these Render environment variables:
+The local arithmetic question remains an academic demo. For a protected deployment, create a Cloudflare Turnstile widget for the exact public hostname and set these Render environment variables:
 
 ```text
 CAPTCHA_ENV=production
@@ -11,50 +11,20 @@ CAPTCHA_TURNSTILE_SECRET=<private server secret>
 CAPTCHA_TURNSTILE_HOSTNAME=<public hostname without scheme>
 ```
 
-Production startup fails if these values are missing. The browser examples render Turnstile when configured, and every new enquiry or booking requires a token validated by Cloudflare's Siteverify endpoint. The server checks the returned hostname and action, rejects reused token hashes, and issues an accepted receipt only after validation. A failed or unavailable verification service fails closed. This adds a third-party check to every submission, so the production flow is no longer purely passive. See the [Turnstile client](https://developers.cloudflare.com/turnstile/get-started/client-side-rendering/) and [server validation](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/) documentation.
+Production startup fails if these values are missing. The server scores validated visit telemetry with both models, applying the 18-feature model only after 5,000 moves. An allowed enquiry or booking receives a receipt immediately. A flagged visit receives a pending Turnstile challenge; the browser renders it then, and `POST /session/verify` validates its token with Cloudflare before issuing a receipt. The server checks the returned hostname and action and rejects reused tokens. If either model is missing or there are fewer than 20 moves, the visit requires verification. A failed or unavailable verification service does not grant access. See the [Turnstile client](https://developers.cloudflare.com/turnstile/get-started/client-side-rendering/) and [server validation](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/) documentation.
 
-SQLite limits each application peer to 30 new visits and 60 submissions per minute; demo arithmetic verification permits at most five incorrect answers per visit and 120 attempts per peer per minute. Configure an edge rate limit as well, particularly behind a reverse proxy where peers may share the same address. The local demo has no Turnstile credentials and still uses arithmetic verification; do not deploy it as an anti-bot gate.
+SQLite uses sliding windows to limit each application peer to 30 new visits and 60 submissions per minute; demo arithmetic verification permits at most five incorrect answers per visit and 120 attempts per peer per minute. Configure an edge rate limit as well, particularly behind a reverse proxy where peers may share the same address. The local demo has no Turnstile credentials and still uses arithmetic verification; do not deploy it as an anti-bot gate.
 
-Production API responses omit exact bot scores and the model threshold. Structured logs omit raw measurement vectors by default and are created with private permissions. Log events still have size-based rotation rather than a fixed retention period; deployment operators must set retention and access controls for forwarded logs.
+Production API responses omit exact bot scores and both model thresholds. Structured logs omit raw coordinates and are created with private permissions. Log events have size-based rotation; deployment operators must set retention and access controls for forwarded logs.
 
-## Red team assessment (2 December 2026)
-
-This assessment reviewed the local source and sent automated HTTP requests to the deployed service at `https://refining-captcha.onrender.com`. The tests used the public scoring API and the normal visit flow (`POST /session/start`, optional `POST /session/service`, `POST /session/submit`, and `POST /session/verify`). Each visit kept its visit cookie. No project code or model files were changed. The Chrome UI test was started, but its automation connection failed before a result could be confirmed; the measured outcomes below are HTTP client results, not Chrome browser results.
-
-**Result:** automated clients obtained accepted receipts both by sending measurement profiles that the model allowed and by solving the verification question after being flagged. The project therefore does not currently prevent automated use of the protected enquiry action. These small, controlled probes measure bypass behavior, not real-world detection accuracy.
-
-| Automated request pattern | Duration | Bot score | Outcome | Protection result |
-| --- | ---: | ---: | --- | --- |
-| Zero mouse movement, no clicks, direct submission | 0.205 s | 0.55 | Accepted | Bypass |
-| Zero mouse movement, one click, direct submission | 3.25 s | 0.40 | Accepted | Bypass |
-| Client-supplied humanlike aggregates, direct submission | 5.33 s | 0.045 | Accepted | Bypass |
-| 100 movements, speed 5000 px/s, 1 ms click and key intervals | 2.24 s | 0.115 | Accepted | Bypass |
-| 200 movements, zero direction changes | 2.34 s | 0.225 | Accepted | Bypass |
-| Zero movement plus two successful service lookups | 2.54 s | 0.675 | Verification required | Scoring flagged this pattern |
-| Zero movement plus three successful service lookups | Short visit | 0.72 | Verification required, then accepted | Verification bypass |
-
-For the last visit, the response asked `What is 7 plus 3?`. An automated wrong answer (`999`) returned HTTP 422. The computed answer (`10`) then returned HTTP 200 and an accepted receipt. The challenge has no attempt limit or lockout. A flagged score therefore does not stop a client that can read and answer the question.
-
-Before access controls were added, the public `POST /v1/predict` endpoint was also queried with five synthetic profiles. All returned `allow`: zero activity at 5 s and 0.2 requests/s scored 0.24; humanlike activity at 40 s scored 0.04; a 0.2 s profile with 100 movements, speed 5000 px/s, 1 ms intervals, 10 scrolls, and 5 requests/s scored 0.425; straight movement at 20 s with 200 movements and zero turns scored 0.155; and a slow 120 s profile scored 0.03. These are score-only requests: they do not issue a receipt, but expose a way to tune payloads against the model.
-
-The server computes session duration and request frequency itself, but accepts seven browser interaction aggregates from the request body. Validation checks nonnegative values and a few internal relationships; it cannot establish whether the reported mouse, click, key, or scroll activity actually occurred. Speed and acceleration were not separately measured by the collector: `avg_mouse_speed` is the only speed feature, and acceleration is not a model input. The extreme-speed and straight-path tests above probe the available motion summaries rather than raw trajectories.
-
-**First fix:** replace the one-digit arithmetic challenge with a verification step that is independently resistant to automation, and enforce server-side limits on attempts and visit creation. Next, treat browser aggregates as forgeable, restrict or rate-limit the public score oracle, and evaluate the model on independently labeled real browser sessions before using its synthetic-data accuracy as a security claim. Request spike logging currently observes traffic; it does not block these requests.
-
-Relevant implementation: `static/collector.js` creates the seven browser aggregates; `main.py` validates them in `BrowserMeasurements`, combines them with server-side duration and request frequency in `submit_action`, issues the arithmetic prompt in `issue_challenge`, and checks answers in `verify_visit`.
-
-This academic project explores whether a website can let a visit proceed or ask for verification using signals such as mouse movement, click timing, and request frequency. It is inspired by UIDAI's passive CAPTCHA replacement problem statement.
-
-**Current status:** A trained Random Forest scores sessions offline. It achieved **96.60% accuracy on 1,500 held-out synthetic visits**. FastAPI scores submissions inside the enquiry and booking session handlers. The [local demo](http://127.0.0.1:8000/demo) scores a live form submission and displays all nine measurements. FastAPI issues a demo receipt immediately for allowed visits and after verification for flagged visits.
-
-[Architecture, requirement evidence and presentation walkthrough](learnings/SUBMISSION.md)
+**Current status:** FastAPI accepts bounded raw pointer, click, key, and scroll events through `POST /session/telemetry` or a final submit tail. It scores 12 trajectory features with `models/random_forest_mouse.joblib` at threshold 0.65 and, for visits with at least 5,000 moves, 18 HTTP/mouse features with `models/random_forest_both.joblib` at threshold 0.70. Fewer than 20 moves, a repeated coordinate trace, or an unavailable model requires verification. The [local demo](http://127.0.0.1:8000/demo) uses an arithmetic fallback; configured production uses Turnstile only for flagged visits.
 
 ## Run locally
 
-From the project root, create a Python environment and install the project dependencies. The development environment uses Python 3.14.
+From the project root, create a Python 3.15 environment and install the project dependencies. The tested local environment uses Python 3.15.2.
 
 ```bash
-python3.14 -m venv .venv
+python3.15 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
@@ -65,18 +35,18 @@ To start the existing API:
 python -m uvicorn main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-Open the [interactive API docs](http://127.0.0.1:8000/docs) to explore the routes. Scoring requires an active, cookie-bound visit. The server combines seven submitted measurements with its own duration and request frequency.
+Open the [interactive API docs](http://127.0.0.1:8000/docs) to explore the routes. Scoring requires an active, cookie-bound visit. The server derives its model features from validated events and visit-owned API requests; submitted aggregate measurements are retained for display and optional evaluation.
 
 ## Deploy on Render
 
-Create a Python **Web Service** from this repository and leave the root directory blank. FastAPI serves the frontend and loads the trained model included in the repository. [Render FastAPI guide](https://render.com/docs/deploy-fastapi)
+Create a Python **Web Service** from this repository and leave the root directory blank. FastAPI serves the frontend and loads both trained models included in the repository. [Render FastAPI guide](https://render.com/docs/deploy-fastapi)
 
 | Render setting | Value |
 |---|---|
 | Build command | `python -m pip install -r requirements.txt` |
 | Start command | `python -m uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1 --no-access-log` |
 | Health check path | `/` |
-| Environment variable | `PYTHON_VERSION=3.14.0` |
+| Environment variable | `PYTHON_VERSION=3.15.2` |
 
 For hosted reporting, generate a private token with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Save it in the service's **Environment** settings as `CAPTCHA_REPORT_TOKEN`. Keep the token out of Git and browser code. Deploy the revision containing the reporting endpoint.
 
@@ -96,13 +66,11 @@ curl -fsS "$APP_URL/v1/model" | python3 -m json.tool
 open "$APP_URL/contacts"
 ```
 
-Check the model version and threshold, then click **Score this visit** on the contacts page. For the interactive API documentation, open `/docs` on the same service.
+Check both model versions; production hides the thresholds. Then use the contacts page to start a visit. For interactive API documentation, open `/docs` on the same service.
 
 | Command | What it does |
 |---|---|
-| `python3 abc.py` | Opens Chrome and submits one contacts form using its JavaScript collector. Install Google Chrome and run `python3 -m pip install playwright` first. |
-| `python3 abc.py --count 30` | Samples 30 distinct sets of browser measurements from labeled bot rows and submits each through a fresh local test session. Uses the project dependencies and temporary storage. |
-| `python3 abc.py --probe-bypass` | Sends three forged interaction profiles through the real model in an isolated local test app. It simulates visit duration, prints the decision and receipt status, and does not test production Turnstile. |
+| `.venv/bin/python abcd.py --count 30` | Sends 30 varied synthetic bot visits through an isolated local app; reports allowed, challenged, and error counts. |
 | `python3 inspect_logs.py --last-visits 100` | Lists up to 100 retained browser sessions and standalone API scores, newest first. Historical standalone predictions appear as `api-score`. |
 | `python3 inspect_logs.py --latest-visit` | Shows the newest unexpired browser session in SQLite, including its verification status. |
 | `python3 inspect_logs.py --since-minutes 10` | Summarizes recent events, scoring decisions and verification outcomes. |
@@ -111,67 +79,58 @@ Only hosted reports require the token. A 401 means the report credentials were r
 
 ## Verify the installation
 
-With the virtual environment active, run the backend suite and collector test:
+With the virtual environment active, run the synthetic bot probe and CERTH feature extraction check:
 
 ```bash
-python -m unittest discover -s tests -v
-node --test tests/collector.test.mjs
+.venv/bin/python abcd.py --count 30
+.venv/bin/python abcd.py --count 100 --seed 7
+.venv/bin/python train_random_forest.py --features-only
 ```
 
-Node is needed for the collector test and optional React rebuild. The included browser bundle runs directly from FastAPI. Open the [enquiry](http://127.0.0.1:8000/demo) and the [booking form](http://127.0.0.1:8000/demo/booking), then follow the [reviewer walkthrough](learnings/SUBMISSION.md#five-minute-presentation).
+Omit `--seed` for fresh random cases, or supply an integer to repeat a run. To send requests to a running server, add `--base-url http://127.0.0.1:8000`; that mode uses the server's normal rate limits. The probe returns a failure code if any bot is allowed or a request fails. It is a synthetic detection check, not a full regression suite or an accuracy estimate. The plain HTML/JavaScript pages run directly from FastAPI. Open the [enquiry](http://127.0.0.1:8000/demo) and the [booking form](http://127.0.0.1:8000/demo/booking).
 
 ## Dataset and training
 
-The included CSV contains 5,000 simulated human visits and 5,000 simulated bot visits. Each row has nine measurements covering session duration, mouse movement, clicks, typing intervals, scrolling, and requests per second. The label is 0 for a human and 1 for a bot. A blank interval means there were too few events to measure it. For example, one click has a count of one and no interval. [Dataset definitions](dataset/dataset.md)
+The local `dataset/` directory contains DELBOT and AdSERP mouse traces for the 12-feature trajectory model and CERTH web logs and mouse traces for the 18-feature model. Raw files are ignored by Git because of size and separate license terms. [Datasets, features, and attributions](dataset/dataset.md)
 
-To reproduce the dataset, run `python dataset/build_dataset.py`. This replaces `dataset/captcha_dataset.csv`. To train on the included CSV, run:
+To obtain missing upstream data and retrain both models, run:
 
 ```bash
-python train.py
+.venv/bin/python download_data.py
+.venv/bin/python train_mouse_model.py
+.venv/bin/python train_random_forest.py --features-only
+.venv/bin/python train_random_forest.py
 ```
 
-Training uses 7,000 visits and prints results for 1,500 validation visits. The script fits a 200-tree Random Forest, learns how to handle missing values from the training rows, and saves the pipeline, feature order, and cutoff to `models/random_forest.joblib`. A successful training run replaces that file. The remaining 1,500 visits were reserved for final evaluation.
+`download_data.py` fetches the publisher archives, including CERTH phase 2 if CERTH must be downloaded again. Only phase 1 is used by `train_random_forest.py`; phase 2 was removed from this local copy. The training scripts write `models/random_forest_mouse.joblib` and `models/random_forest_both.joblib`. Retraining changes model digests and may change decisions; evaluate the outputs before replacing a deployed artifact.
 
 ## Model results
 
-A bot score of **0.6 or higher** is flagged. On validation, raising the cutoff from 0.5 to 0.6 reduced human visits flagged from 46 to 26 and bots caught from 730 to 714.
-
-| Synthetic evaluation set | Accuracy | Human visits flagged | Bot visits caught |
-|---|---:|---:|---:|
-| Validation | 95.87% | 26 of 750 | 714 of 750 |
-| Held-out test | 96.60% | 16 of 750 | 715 of 750 |
-
-Short visits and visits with no mouse movement accounted for 41 of the 51 test errors. Adding mouse movements per second left validation accuracy unchanged, so the saved model uses the original nine inputs. Performance on real visitors remains unmeasured. [Experiment report](learnings/mouse-rate-experiment.txt)
+The 12-feature mouse score requires verification at **0.65**. The 18-feature CERTH/mouse score runs only for visits with at least **5,000 moves** and requires verification at **0.70**. Fewer than 20 moves, replayed traces, and missing model artifacts also require verification. Performance on real visitors remains unmeasured.
 
 ## Prototype roadmap
 
-1. **Prediction API (implemented).** FastAPI loads the saved pipeline at startup and scores individual sessions.
-2. **Browser demo (implemented).** Open `/demo` to start a visit, interact with the form, then submit to see the score and decision. The server combines seven browser measurements with duration and request frequency. Visitors can submit an enquiry directly or first look up service details. The request rate counts each successful service lookup plus the first enquiry submission, divided by elapsed seconds. Starting a visit, loading assets, verification, and submission retries are excluded. SQLite keeps operational visit state for 30 minutes from start, including across restarts. Each tab has its own visit, and a retry returns the first successful result.
-3. **Authorization and verification (local demo).** Below the saved cutoff, the server accepts the submission and issues a receipt. At or above the cutoff, or if scoring is unavailable, the visitor answers a labeled arithmetic question using `POST /session/verify`. The question expires after five minutes. Requesting a fresh question preserves the submission. Retries return the same receipt for the visit. The arithmetic question demonstrates the flow; production bot resistance needs independent evaluation.
+1. **Dual-model scoring (implemented).** FastAPI loads both models at startup and computes their inputs from validated, visit-bound telemetry and request records. `GET /v1/model` reports both versions, feature lists, and local thresholds; production responses hide thresholds.
+2. **Browser demo (implemented).** Open `/demo` to start a visit, interact with the form, then submit. The collector streams ordered event batches during the visit and attaches the unacknowledged tail to the submission. Failed batches stay queued for retry. SQLite keeps operational visit state for 30 minutes from start, including across restarts. A retry returns the first successful submission result.
+3. **Adaptive verification (implemented).** A visit passing the eligible model gates receives a receipt immediately. A flagged score, repeated trace, fewer than 20 moves, or a model outage returns a pending challenge. Local visits receive an arithmetic question; production visits receive a Turnstile site key and verify with `POST /session/verify`. The challenge expires after five minutes. Production bot resistance and interruption rates still need real-session evaluation.
 4. **Storage.** SQLite persists visits and receipts locally. Visitors can opt in to a separate 30-day evaluation copy. Visitors can withdraw it using their private deletion code. See the [privacy inventory and retention rules](learnings/PRIVACY.md). Move shared session state to PostgreSQL if deployment needs multiple server processes.
 5. **End-to-end and real-session testing.** Exercise the allow and verify paths, including short, touch, and keyboard-only visits. Evaluate real-session performance and test whether another observation improves uncertain decisions.
 
-The [project checklist](learnings/remaining.md) tracks implementation tasks. The [learning notes](learnings/learnings.txt) explain the dataset and model decisions in plain language.
-
 ## Passive-interaction pilot (requirement 3.1)
 
-Visitors can submit a service enquiry with the default topic or optionally look up service details. No prescribed mouse, keyboard or scroll activity is required. The nine feature definitions and their purposes are in the [dataset dictionary](dataset/dataset.md).
-
-**Engineering check:** Three short controlled Chrome visits used the saved model at cutoff 0.6. A direct keyboard submission counted one request, a keyboard submission after a successful lookup counted two, and an emulated touch submission counted one. All recorded zero mouse movements. All three received verification (0/3 automated visits allowed). This is a functional check with three scripted visits. It does not estimate resident challenge rates, demonstrate physical-phone accuracy, or establish how much the request-rate feature contributes.
+Visitors can submit a service enquiry with the default topic or optionally look up service details. No prescribed mouse, keyboard or scroll activity is required. The current feature definitions and data sources are in the [dataset dictionary](dataset/dataset.md). Visits with fewer than 20 moves require verification.
 
 **Participant evaluation still needed:**
 
 1. Invite consenting participants to submit an ordinary enquiry using their preferred input. Include desktop, physical-phone, keyboard-only and naturally short visits. Do not ask them to generate gestures. Record the independently observed session type and human/controlled-automation label separately from model decisions. Keep declined visits outside the research sample.
-2. Report humans challenged / human visits and automated visits allowed / automated visits, with counts and denominators per group. Report scoring outages separately. Report unfinished challenges alongside the median time from submission to successful verification for completed challenges. The latter includes time spent reading and answering. Consented notice-version-2 records now include that duration.
-3. On fresh labeled visits, compare the nine-input baseline with a separately trained eight-input forest omitting request frequency. Keep splits and comparison criteria fixed. Decide on changing the feature or adding a second observation only after measuring human interruptions and missed automation.
+2. Report humans challenged / human visits and automated visits allowed / automated visits, with counts and denominators per group. Report scoring outages separately. Report unfinished challenges alongside the median time from submission to successful verification for completed challenges. The latter includes time spent reading and answering. Consented notice-version-3 records include that duration.
+3. On fresh labeled visits, compare the 12-feature trajectory model with the eligible 18-feature model. Keep splits and comparison criteria fixed. Decide on changing features only after measuring human interruptions and missed automation.
 
 ## Framework integration (requirement 3.2)
 
-Run FastAPI and open [the plain JavaScript demo](http://127.0.0.1:8000/demo) or [the React/TypeScript example](http://127.0.0.1:8000/demo/react). Both import the same local ES module, collect seven browser measurements, and submit them to the same FastAPI service. The React example uses operational visits only. Its prebuilt bundle is served locally without a CDN or a separate Node server.
+Run FastAPI and open [the enquiry page](http://127.0.0.1:8000/demo) or [the booking page](http://127.0.0.1:8000/demo/booking). Both use the same plain HTML page, JavaScript controller, and local collector. The controller chooses the correct visit action and submission endpoint from the page URL. No Node or browser build step is required.
 
-Call `startObservation()` when the form is ready. Each call creates a fresh observation. Read `snapshot()` for the seven aggregates and call `stop()` before submitting or when leaving the form. Stopping removes the listeners and freezes the counters. In React, the effect cleanup stops the collector when the component unmounts. [Collector](static/collector.js) · [Type declarations](static/collector.d.ts) · [React component](frontend/src/enquiry.tsx)
-
-After changing the React source, run `npm ci --prefix frontend` and `npm run build --prefix frontend`. The build checks TypeScript and writes the local browser bundle. Run `node --test tests/collector.test.mjs` to verify independent observations, cleanup, and fresh counters.
+Call `startObservation()` when the form is ready. Each call creates a fresh observation. Read `snapshot()` for the seven aggregates and call `stop()` before submitting or when leaving the form. Stopping removes the listeners and freezes the counters. [Collector](static/collector.js) · [Page controller](static/demo.js)
 
 ## Protecting a second action
 

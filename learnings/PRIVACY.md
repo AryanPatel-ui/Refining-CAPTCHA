@@ -1,11 +1,16 @@
 # Privacy review for the local academic demo
 
-The visitor-facing notice is served at `/static/privacy.html` and linked from the form. Notice version 2 covers the local prototype. The operator is the person running it. Use sample visits and keep the server on loopback during local evaluation.
+The visitor-facing notice is served at `/static/privacy.html` and linked from the form. Notice version 3 covers raw telemetry and adaptive verification. The operator is the person running the demo. Use sample visits and keep the server on loopback during local evaluation.
 
 ## Data inventory
 
 | Field or group | Origin and purpose | Handling |
 |---|---|---|
+| Mouse coordinates and times | Browser sends 16 ms sampled pointer positions so the server can compute trajectory features | Up to 10,000 moves per visit in temporary SQLite `moves_json`; not in application logs or the 30-day evaluation copy. The scorer uses the first 50 moves. |
+| Click buttons and times | Browser sends click events to count interaction | Counts persist for the temporary visit; button and time are not retained after validation. |
+| Touch, keydown and scroll signals | Browser sends input flags and scroll events without typed values | Temporary visit stores two flags and a scroll count. None of these signals grants an automatic allow. |
+| Trajectory features | Server computes 12 values from at least 20 moves | Used by the mouse Random Forest; the raw feature vector is not written to application logs. |
+| Coordinate trace hash | Server hashes the first 50 coordinate pairs to flag reuse across visits | SHA-256 value retained up to the visit TTL; no coordinates in the hash table. |
 | Mouse movement count | Browser counts position changes to summarize activity | Numeric count |
 | Average mouse speed | Browser uses distance and elapsed time | CSS pixels per second, nullable |
 | Mouse direction changes | Browser counts turns of at least 45 degrees | Numeric count |
@@ -17,19 +22,20 @@ The visitor-facing notice is served at `/static/privacy.html` and linked from th
 | Request frequency | Server counts completed service lookups plus the first enquiry submission over that duration | Requests per second, nullable |
 | Visit ID, cookie and times | Associate one visit with the submitting browser and determine expiry | Random per visit. Cookie is HttpOnly, SameSite Strict, Secure on HTTPS, scoped to /session. Only its SHA-256 digest is stored. |
 | Score, cutoff, decision and status | Explain scoring, verification and submission state | Score and cutoff may be empty on model outage. |
-| Challenge ID, prompt, expected answer and expiry | Validate the fallback for a pending submission | Valid for five minutes or until visit expiry, whichever comes first. Replaced on renewal and cleared on acceptance. |
+| Challenge ID, type, optional prompt or Turnstile site key, and expiry | Validate a pending submission | Local arithmetic uses a stored answer; production uses a Cloudflare token validated for the action and hostname. Challenges expire after five minutes or visit expiry. |
 | Action, enquiry topic, demo booking window and lookup count | Bind acceptance to the requested action and count eligible requests | Held only with the 30-minute visit. Lookup history is not stored. |
 | Receipt | Confirm the same accepted submission on retry | Random identifier for the visit |
-| Evaluation metadata | Reproduce an opted-in observation | Consent time, notice version, model artifact digest if scored, measurements, score, cutoff, decision, verification outcome, seconds from submission to successful verification (version 2), nullable independently known label |
+| Evaluation metadata | Reproduce an opted-in observation | Consent time, notice version, model artifact digest if scored, displayed aggregate measurements, score, cutoff, decision, verification outcome, verification time, nullable independently known label. Raw coordinates are excluded. |
 | Withdrawal code | Delete a participant’s evaluation copy | Generated in the browser; only its digest is stored. Treat the displayed code as private. |
 
-Pointer coordinates and event times are used in browser memory to calculate summaries. The application sends the seven browser aggregates. It does not request names, Aadhaar numbers, contact information, field contents or device fingerprints. The separate arithmetic answer goes to the verification route.
+The application sends raw sampled pointer positions and timing in bounded batches to `/session/telemetry`, then attaches any remaining tail to `/session/submit` or `/session/book`. It also sends seven aggregate values for display and evaluation; the server's model decision uses the trajectory it computes, not those aggregates. It does not request names, Aadhaar numbers, contact information, field contents, typed key values or device fingerprints. A local arithmetic answer or a production Turnstile token goes only to `/session/verify`.
 
 ## Storage, access and deletion
 
 ```text
-Browser → FastAPI → SQLite visits (temporary operation, including retries)
-                       └─ optional evaluation_id → evaluation_records (opt-in)
+Browser → FastAPI → SQLite visits (temporary raw moves and action state)
+                       ├─ trace_hashes (short-lived replay check)
+                       └─ optional evaluation_id → evaluation_records (opt-in summaries)
 Browser + private deletion code → withdrawal route → erase evaluation copy
 ```
 
@@ -37,11 +43,11 @@ Confirmed demo bookings are keyed by visit ID and deleted with their visit. Book
 
 The application creates `private-data/demo.sqlite3` locally. Only the app and people with access to the local database or its host can read it. New private directories and database files are created with owner-only permissions, and the directory is excluded from Git. SQLite here uses ordinary filesystem storage; use a protected host and encrypted volume if retaining participant data. There is no public endpoint to list visits or evaluation records.
 
-* **Operational state:** the visit and its response, including the nine measurements needed to replay the first result, expire 30 minutes after start. SQLite serializes updates to prevent duplicate receipts. UTC epoch timestamps preserve deadlines across restarts.
+* **Operational state:** raw mouse moves, event counters, the submitted aggregate measurements and the response expire 30 minutes after visit start. Trace hashes are purged after the same TTL. SQLite serializes updates to prevent duplicate receipts. UTC epoch timestamps preserve deadlines across restarts.
 * **Evaluation:** an unchecked checkbox controls a separate evaluation copy. The demo accepts submissions either way. The optional row expires 30 days after opt-in. This is a project default. Its independent label starts empty; answering a question only updates the verification outcome.
 * **Withdrawal:** use the private code at `/static/privacy.html` even after visit expiry. Deletion is transactional and removes the temporary link from the visit. Replaying an earlier submission does not restore the copy.
 * **Cleanup:** expiry is checked before a visit can be used. Database cleanup runs on startup and every minute while running. If the service is stopped, expired rows are purged at next startup. Secure deletion is enabled for SQLite operations; host snapshots and external backups require their own deletion process.
-* **Logs:** the scoring error message is generic. Use the README's Uvicorn command with access logging disabled for participant sessions. Other launchers, proxies, hosting platforms or debug tooling may record addresses, paths or payloads. Review these settings before external collection. Keep database contents, cookies and withdrawal codes out of exports and logs.
+* **Logs:** application events record counts, decisions and scores, not raw coordinates, cookies, Turnstile tokens or withdrawal codes. Use the README's Uvicorn command with access logging disabled for participant sessions. Other launchers, proxies, hosting platforms or debug tooling may record addresses, paths or payloads. Review these settings before external collection.
 
 ## UIDAI policy review
 

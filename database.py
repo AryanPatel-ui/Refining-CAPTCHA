@@ -1,5 +1,6 @@
 """Local operational and opt-in evaluation storage for the academic demo."""
 import logging
+import json
 import os
 import sqlite3
 from contextlib import closing, contextmanager
@@ -11,7 +12,7 @@ from logger import log_event
 DB_PATH = Path(__file__).resolve().parent / "private-data" / "demo.sqlite3"
 VISIT_TTL = 30 * 60
 EVALUATION_TTL = 30 * 24 * 3600
-NOTICE_VERSION = "2"
+NOTICE_VERSION = "3"
 
 
 @contextmanager
@@ -65,10 +66,47 @@ def initialize():
         if "lookup_count" not in {r["name"] for r in conn.execute("PRAGMA table_info(visits)")}:
             conn.execute("ALTER TABLE visits ADD COLUMN lookup_count INTEGER NOT NULL DEFAULT 0")
             migrations.append("visits.lookup_count")
+        visit_columns = {r["name"] for r in conn.execute("PRAGMA table_info(visits)")}
+        for name, definition in (
+            ("moves_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("last_event_time", "REAL"),
+            ("first_event_time", "REAL"),
+            ("click_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("left_clicks", "INTEGER NOT NULL DEFAULT 0"),
+            ("right_clicks", "INTEGER NOT NULL DEFAULT 0"),
+            ("middle_clicks", "INTEGER NOT NULL DEFAULT 0"),
+            ("requests_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("touch_seen", "INTEGER NOT NULL DEFAULT 0"),
+            ("keydown_seen", "INTEGER NOT NULL DEFAULT 0"),
+            ("scroll_count", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if name not in visit_columns:
+                conn.execute(f"ALTER TABLE visits ADD COLUMN {name} {definition}")
+                migrations.append(f"visits.{name}")
+        conn.execute("""CREATE TABLE IF NOT EXISTS trace_hashes (
+            trace_hash TEXT PRIMARY KEY, created_at REAL NOT NULL
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS trace_hashes_created_at ON trace_hashes(created_at)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS rate_events (
+            id INTEGER PRIMARY KEY, key TEXT NOT NULL, ts REAL NOT NULL
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS rate_events_key_ts ON rate_events(key, ts)")
+        conn.execute("CREATE INDEX IF NOT EXISTS rate_events_ts ON rate_events(ts)")
         if "verification_seconds" not in {r["name"] for r in conn.execute("PRAGMA table_info(evaluation_records)")}:
             conn.execute("ALTER TABLE evaluation_records ADD COLUMN verification_seconds REAL")
             migrations.append("evaluation_records.verification_seconds")
     log_event("db.initialized", "Database initialized", db_name=DB_PATH.name, migrations=migrations)
+
+
+def record_visit_request(visit_id: str, entry: tuple) -> None:
+    """Append a completed visit-owned request without overwriting telemetry state."""
+    with transaction() as conn:
+        row = conn.execute("SELECT requests_json FROM visits WHERE id=?", (visit_id,)).fetchone()
+        if row is not None:
+            requests = json.loads(row["requests_json"])
+            requests.append(entry)
+            conn.execute("UPDATE visits SET requests_json=? WHERE id=?",
+                         (json.dumps(requests, separators=(",", ":")), visit_id))
 
 
 def purge():
@@ -79,6 +117,8 @@ def purge():
             "DELETE FROM evaluation_records WHERE consented_at <= ?", (now - EVALUATION_TTL,)
         ).rowcount
         conn.execute("DELETE FROM rate_limits WHERE window < ?", (int(now - VISIT_TTL),))
+        conn.execute("DELETE FROM rate_events WHERE ts <= ?", (now - VISIT_TTL,))
+        conn.execute("DELETE FROM trace_hashes WHERE created_at <= ?", (now - VISIT_TTL,))
         conn.execute("DELETE FROM verified_tokens WHERE used_at < ?", (now - 600,))
     if visits_deleted or evaluations_deleted:
         log_event(
@@ -90,14 +130,14 @@ def purge():
 
 
 def consume_limit(key: str, maximum: int, now: float, period: int = 60) -> bool:
-    """Atomically count an action in a fixed window shared by all workers."""
-    window = int(now // period) * period
+    """Atomically enforce a sliding window shared by all workers."""
     with transaction() as conn:
-        conn.execute("""INSERT INTO rate_limits(key, window, count) VALUES (?, ?, 1)
-            ON CONFLICT(key, window) DO UPDATE SET count=count+1""", (key, window))
-        count = conn.execute("SELECT count FROM rate_limits WHERE key=? AND window=?",
-                             (key, window)).fetchone()[0]
-    return count <= maximum
+        count = conn.execute("SELECT COUNT(*) FROM rate_events WHERE key=? AND ts>?",
+                             (key, now - period)).fetchone()[0]
+        if count >= maximum:
+            return False
+        conn.execute("INSERT INTO rate_events(key, ts) VALUES (?, ?)", (key, now))
+    return True
 
 
 def use_verified_token(token_hash: str, now: float) -> bool:

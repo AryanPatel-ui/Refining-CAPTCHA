@@ -14,8 +14,13 @@
   <form id="contact-form">
     <label for="draft">Sample message (optional)</label>
     <input id="draft" disabled autocomplete="off">
-    <div id="turnstile-check"></div>
     <button type="submit" disabled>Score this visit</button>
+  </form>
+  <form id="verification" hidden>
+    <label for="answer" id="question">Verification question</label>
+    <input id="answer" inputmode="numeric" autocomplete="off">
+    <div id="turnstile-check" hidden></div>
+    <button type="submit">Verify</button>
   </form>
   <p id="status" role="status">Starting visit…</p>
   <pre id="result"></pre>

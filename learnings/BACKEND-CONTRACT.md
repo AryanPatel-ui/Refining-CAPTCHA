@@ -1,35 +1,47 @@
-# Passive CAPTCHA integration contract v1.0
+# Passive CAPTCHA integration contract v2.0
 
-## Score a complete session
+## Model and input data
 
-Read `GET /v1/model` for the contract version, SHA-256 model file version, current threshold and input order. Scoring runs inside the protected action handlers. The table describes the internal model inputs.
+`GET /v1/model` returns `contract_version: "2.0"`, `model_version` and `features` for the 12-feature `models/random_forest_mouse.joblib`, and `legacy_model_version` and `legacy_features` for the 18-feature `models/random_forest_both.joblib`. Versions are SHA-256 digests of the model artifacts. It also returns `legacy_min_mouse_points: 5000`. Local thresholds are `threshold: 0.65` and `legacy_threshold: 0.70`; both are `null` when Turnstile is configured. The server computes model inputs from visit-bound events and HTTP request records; submitted aggregate measurements do not decide access.
 
-| Current model column order | Unit and value |
+| Ordered model feature | Unit or meaning |
 |---|---|
-| session_duration_s | Seconds observed. |
-| mouse_movement_count | Count of position changes. |
-| avg_mouse_speed | CSS pixels/second. Null for unavailable speed, including zero movements. |
-| mouse_direction_changes | Count of turns of at least 45 degrees. At most max(0, movements minus one). |
-| click_count | Count of click events. |
-| avg_click_interval | Milliseconds between clicks. Null exactly when there are fewer than two. |
-| avg_key_interval_ms | Milliseconds between non-repeat key presses. Null with fewer than two. |
-| scroll_count | Count of document scroll events. |
-| request_frequency | Eligible application requests/second. Null exactly when duration is zero. |
+| trajectory_duration_s | Seconds between the first and last of up to 50 mouse moves. |
+| trajectory_distance_px | Total path length in CSS pixels. |
+| trajectory_median_step_px | Median distance between consecutive points. |
+| trajectory_mean_step_px | Mean distance between consecutive points. |
+| trajectory_stationary_fraction | Fraction of zero-distance steps. |
+| trajectory_path_efficiency | Straight-line distance divided by path length. |
+| trajectory_median_gap_ms | Median interval between points in milliseconds. |
+| trajectory_step_cv | Coefficient of variation of step lengths. |
+| trajectory_gap_cv | Coefficient of variation of time gaps. |
+| trajectory_median_turn_rad | Median turn angle in radians. |
+| trajectory_sharp_turn_fraction | Fraction of turns greater than one radian. |
+| trajectory_speed_cv | Coefficient of variation of step speeds. |
+
+The 18-feature model uses 8 HTTP features (`request_count`, `request_duration_s`, `unique_paths`, `get_fraction`, `error_fraction`, `static_fraction`, `mean_response_bytes`, `median_request_gap_s`) and 10 mouse/click summary features (`mouse_points`, `mouse_duration_s`, `left_clicks`, `right_clicks`, `middle_clicks`, `mouse_distance_px`, `median_step_px`, `mean_step_px`, `stationary_fraction`, `median_mouse_gap_ms`). Visit-bound API requests are recorded after completion; telemetry and verification requests are excluded. Page assets loaded before a visit starts cannot be attributed to that visit. Visit-specific cookies remain scoped to `/session` to preserve multi-tab isolation.
+
+Fewer than 20 moves require verification. The server hashes the first 50 coordinate pairs to identify repeated traces across visits. A replay also requires verification. For eligible traces, the 12-feature mouse score at or above 0.65 requires verification. Only when there are at least 5,000 moves does the 18-feature score run; a score at or above 0.70 also requires verification. If either model is unavailable, verification is required. The trained Random Forests and local synthetic probes do not establish real-world accuracy.
+
+## Start and observe a visit
+
+1. `POST /session/start?action=enquiry` or `?action=booking` returns a visit ID. Preserve the same-origin HttpOnly visit cookie. Each visit owns one action and expires 30 minutes after start.
+2. `POST /session/telemetry` accepts JSON `{ "visit_id": "...", "events": [...] }` with that cookie. Each event has a non-decreasing numeric `t` in Unix milliseconds. Supported events are `move` with numeric `x` and `y`, `click` with button `0`, `1` or `2`, and `touch`, `keydown` or `scroll` with no extra fields. Typed keys and form contents are not sent.
+3. Telemetry requests are capped at 64 KiB and 60 events. A visit accepts at most 10,000 moves. Coordinates must be finite and within `[-100, 10000]`; the event timestamp span cannot exceed server-observed visit duration by more than five seconds. Invalid order or values return `403`, oversized bodies or batches return `413`, and a move-cap breach returns `429`. `POST /session/submit` and `/session/book` can carry a final `events` tail under the same rules. The collector streams ordered batches and waits for outstanding sends before submitting the tail.
 
 ## Protect an action
 
-1. Start a visit with `POST /session/start?action=enquiry` or `?action=booking`. Enquiry is the default for existing clients. Keep the visit ID and use the same-origin session cookie. Each visit owns one action.
-2. Enquiry clients call `POST /session/submit` with `visit_id`, seven browser `measurements`, and optionally `service` (appointment or status). Booking clients call `POST /session/book` with `visit_id`, those seven measurements and `slot` (morning or afternoon). The two omitted model inputs are server duration and request frequency. The server counts successful enquiry lookups and the first action submission in the observation window. Replays reuse the first result.
-3. Read the returned action, slot or service, measurements, score, threshold, decision and status. On `accepted`, display the receipt. On `pending`, display the supplied challenge. A model outage yields pending verification with null score and threshold.
-4. To answer, send `visit_id`, `challenge_id` and `answer` to `POST /session/verify`. The server completes the original stored action in one transaction. A booking creates one local booking record for the chosen window. Resubmitting returns its original receipt. Demo bookings expire with visits after 30 minutes. They do not reserve a real appointment or manage appointment capacity.
-5. A missing ownership cookie returns 403 and an expired visit returns 410. Start a new visit in either case. Action or slot conflicts return 409; use a new visit for a different request. Renew an expired question by resubmitting the original action and parameters. Wrong answers return 422.
+1. Enquiries use `POST /session/submit` with `visit_id`, the seven displayed browser `measurements`, optional `service`, and optional final `events`. Bookings use `POST /session/book` with `visit_id`, `slot` and the same measurement and event fields. Aggregate measurements remain in the result and optional evaluation copy, but the server scores its own trajectory features.
+2. An `allow` decision returns `status: "accepted"` and one receipt immediately, with no Turnstile token. A model gate, fewer than 20 moves, a replayed trace or a model outage returns `decision: "verify"`, `status: "pending"`, and a challenge. A pending booking creates no booking record until verification succeeds.
+3. A local challenge has `type: "arithmetic"`, `id` and `prompt`. Send `visit_id`, `challenge_id` and `answer` to `POST /session/verify`; wrong answers return `422`, and repeated wrong answers are rate-limited. A production challenge has `type: "turnstile"`, `id` and public `site_key`, with no arithmetic prompt. Render Turnstile only then, and send `visit_id`, `challenge_id` and `turnstile_token` to `/session/verify`. Missing, invalid, wrong-action or reused tokens return `403`. The server validates the Cloudflare hostname and action before issuing the receipt.
+4. Challenges expire after five minutes. Resubmitting the original action and parameters renews an expired challenge. Resubmission after acceptance returns the original action result; verification cannot create a second receipt or booking. A missing ownership cookie returns `403`, an expired visit returns `410`, and action or slot conflicts return `409`.
+
+Production responses hide bot scores and thresholds. The local arithmetic question demonstrates the flow and is not a production anti-bot check. The operator should separately validate physical phone, keyboard-only and short-visit behavior before deployment.
+
+## Browser integration
+
+`/demo` and `/demo/booking` serve the same plain HTML page and `static/demo.js` controller. The controller starts an `enquiry` or `booking` visit based on the URL, sends the final collector tail to `/session/submit` or `/session/book`, and renders an arithmetic or Turnstile challenge only when the server returns `pending`. Booking supplies `slot: "morning"` or `"afternoon"` and uses the `booking` Turnstile action. `/contacts` is a separate plain JavaScript integration example. No Node, React, TypeScript, or build step is needed to serve these pages.
 
 ## Replace the scorer
 
-Build and evaluate a compatible joblib bundle containing a fitted `pipeline`, ordered `features` and numeric `threshold`. The pipeline must support the documented null inputs, expose binary `classes_` including bot label 1, and implement `predict_proba`. Only load trusted project artifacts. Deploy it at `models/random_forest.joblib` and restart FastAPI. Verify the new digest and threshold through `/v1/model` and compare a known sample with direct pipeline output before serving visits. Both frontends use the same response contract. Incompatible field or decision changes require a new contract version.
-
-## Device acceptance record
-
-Desktop Chrome keyboard navigation (Tab/Enter) and Chrome touch emulation at 390 × 844 were exercised on the plain enquiry, React enquiry and React booking. Six short visits reached receipts. Each retained the seven browser fields, zero mouse movements and null mouse speed; the touch-only runs had null key intervals. All fit within the viewport. These are functional checks, not a human-user accuracy study.
-
-Physical handset check pending. On an available phone, open the demo from an approved private test environment reachable by that handset (`localhost` on the phone refers to the phone). Submit one enquiry and one booking, including a short visit without typing. Test scrolling, tap selection, visible labels, zoom and challenge input. Confirm a receipt and inspect the interaction summary. Record handset, OS/browser, outcomes and any input or layout issues before marking hardware testing complete.
+Run `train_mouse_model.py` and `train_random_forest.py` against the ignored local `dataset/` inputs. The mouse bundle must contain `model`, 12 ordered `features`, and numeric `threshold`, with bot class `1`. The CERTH bundle must contain `model` and 18 ordered `features`, with bot class `"bot"`. Both classifiers must implement `predict_proba`. Deploy to `models/random_forest_mouse.joblib` and `models/random_forest_both.joblib`, restart FastAPI, and verify both digests and feature orders through `/v1/model`. Model training and device acceptance results must be recorded separately from this API contract.

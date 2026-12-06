@@ -1,91 +1,111 @@
 import { startObservation } from "/static/collector.js";
 import { setupTurnstile } from "/static/turnstile.js";
 
-// Added: these elements are supplied by the page that loads this module.
 const form = document.querySelector("#contact-form");
 const button = form.querySelector("button");
 const draft = document.querySelector("#draft");
 const status = document.querySelector("#status");
-
-// Originally these values were created at the top level:
-//   const { visit_id } = await response.json();
-//   const observation = startObservation();
-// That worked. Now startVisit() assigns them and the submit handler reads them.
-// Declaring them with const inside startVisit() would hide them from the handler.
+const verification = document.querySelector("#verification");
+const question = document.querySelector("#question");
+const answer = document.querySelector("#answer");
+const widget = document.querySelector("#turnstile-check");
 let visitId;
 let observation;
 let turnstile;
+let challenge;
 
-// Your original startup steps are inside this function so errors appear on the page.
 async function startVisit() {
   try {
-    console.info("[passive-captcha] step=visit_start_request");
     const response = await fetch("/session/start", { method: "POST" });
     if (!response.ok) throw new Error();
-    const started = await response.json();
-    visitId = started.visit_id;
-    turnstile = await setupTurnstile(document.querySelector("#turnstile-check"),
-      started.turnstile_site_key, "enquiry");
-    observation = startObservation();
-    // Enable the form only after we have the visit ID and a running collector.
-    draft.disabled = false;
-    button.disabled = false;
+    visitId = (await response.json()).visit_id;
+    observation = startObservation(document, visitId);
+    draft.disabled = button.disabled = false;
     status.textContent = "Visit started.";
-    console.info("[passive-captcha] step=visit_started", { visitId });
   } catch {
-    console.warn("[passive-captcha] step=visit_start_failed");
-    status.textContent = "Could not start the visit. Use the link below to try again.";
+    status.textContent = "Could not start the visit. Reload to try again.";
   }
 }
 
-// Your original script ended after starting observation. This handler sends the data.
-// Wrong placement: observation.stop(); here would stop collection before any interaction.
-form.addEventListener("submit", async (event) => {
-  event.preventDefault(); // Keep the page open while FastAPI processes the request.
-  if (!observation || button.disabled) return;
-  if (turnstile && !turnstile.getToken()) {
-    status.textContent = "Complete the verification check before submitting.";
+async function showResult(result) {
+  document.querySelector("#result").textContent = JSON.stringify(result.measurements, null, 2);
+  if (result.status === "accepted") {
+    form.hidden = true;
+    verification.hidden = true;
+    turnstile?.remove();
+    status.textContent = `Accepted. Receipt: ${result.receipt}`;
     return;
   }
+  challenge = result.challenge;
+  form.hidden = true;
+  verification.hidden = false;
+  status.textContent = "Verification required.";
+  turnstile?.remove();
+  turnstile = null;
+  const useTurnstile = challenge.type === "turnstile";
+  question.hidden = answer.hidden = useTurnstile;
+  answer.required = !useTurnstile;
+  widget.hidden = !useTurnstile;
+  const check = verification.querySelector("button");
+  check.disabled = useTurnstile;
+  if (useTurnstile) {
+    turnstile = await setupTurnstile(widget, challenge.site_key, "enquiry");
+    check.disabled = false;
+  } else {
+    question.textContent = challenge.prompt;
+    answer.focus();
+  }
+}
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!observation || button.disabled) return;
   button.disabled = true;
   draft.disabled = true;
-  observation.stop();
+  const pendingTail = observation.stop();
   status.textContent = "Scoring…";
-  const snapshot = observation.snapshot();
-  console.info("[passive-captcha] step=submit_request", { visitId, measurements: snapshot });
   try {
+    const events = await pendingTail;
+    if (events.length > 60) throw new Error("Interaction signals could not be sent. Retry submission.");
     const response = await fetch("/session/submit", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      // Send the frozen measurements and visit ID. The draft text stays on this page.
-      body: JSON.stringify({ visit_id: visitId, measurements: snapshot,
-        turnstile_token: turnstile?.getToken() })
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ visit_id: visitId, measurements: observation.snapshot(), events })
     });
-    if (response.status === 403 && turnstile) {
-      turnstile.reset();
-      status.textContent = "Verification expired or failed. Complete the check and retry.";
-      button.disabled = false;
-      return;
-    }
-    if (response.status === 403 || response.status === 410) {
-      console.warn("[passive-captcha] step=submit_rejected", { visitId, status: response.status });
-      status.textContent = "Visit unavailable. Start a new visit below.";
-      return;
-    }
-    if (!response.ok) throw new Error();
-    const result = await response.json();
-    console.info("[passive-captcha] step=submit_result", { visitId, decision: result.decision, status: result.status, botScore: result.bot_score });
-    status.textContent = `Model decision: ${result.decision}. Bot score: ${result.bot_score ?? "unavailable"}.`;
-    document.querySelector("#result").textContent = JSON.stringify(result.measurements, null, 2);
-  } catch {
-    console.warn("[passive-captcha] step=submit_error", { visitId });
-    status.textContent = "Could not retrieve the score. Retry with the same measurements.";
+    if (!response.ok) throw new Error("Submission failed.");
+    await showResult(await response.json());
+  } catch (error) {
+    status.textContent = error.message;
     button.disabled = false;
   }
 });
 
-// Added: stop listening when the visitor leaves; start fresh after a cached return.
-window.addEventListener("pagehide", () => observation?.stop());
+verification.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (turnstile && !turnstile.getToken()) {
+    status.textContent = "Complete the verification check.";
+    return;
+  }
+  const check = verification.querySelector("button");
+  check.disabled = true;
+  try {
+    const response = await fetch("/session/verify", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ visit_id: visitId, challenge_id: challenge.id,
+        ...(turnstile ? { turnstile_token: turnstile.getToken() } : { answer: answer.value }) })
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      if (turnstile) turnstile.reset();
+      throw new Error(result.detail || "Verification failed.");
+    }
+    await showResult(result);
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    check.disabled = false;
+  }
+});
+
+window.addEventListener("pagehide", () => { void observation?.stop(); });
 window.addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
-// The old top-level code ran on load. This call starts the new function on load.
 startVisit();
