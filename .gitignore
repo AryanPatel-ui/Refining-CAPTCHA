@@ -1,5 +1,9 @@
 /private-data/
+<<<<<<< HEAD
 /frontend/node_modules/
+=======
+
+>>>>>>> 34246b0141da21b5a79b4f6c08a4406761f159a8
 /logs/
 
 __pycache__/
@@ -7,5 +11,11 @@ __pycache__/
 *.pyo
 .DS_Store
 .venv/
+<<<<<<< HEAD
 venv/
 .env
+=======
+/dataset/dataset.tar.gz
+/dataset/mouse-movement-data/
+/dataset/web_bot_detection_dataset/
+>>>>>>> 34246b0141da21b5a79b4f6c08a4406761f159a8

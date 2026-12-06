@@ -3,31 +3,39 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Service enquiries · Demo portal</title>
+  <title>Service enquiry · Demo portal</title>
   <script src="/static/demo.js" type="module"></script>
   <link rel="stylesheet" href="/static/demo.css">
 </head>
 <body>
 <main>
-  <h1>Service enquiry</h1>
-  <p>Choose a topic and submit an enquiry to get a demo receipt.
+  <h1 id="page-title">Service enquiry</h1>
+  <p><span id="intro-text">Choose a topic and submit an enquiry to get a demo receipt.</span>
      This academic portal measures interaction summaries in the background. The server keeps the visit for 30 minutes.
      <a href="/static/privacy.html" target="_blank" rel="noopener">Privacy and deletion details</a>.</p>
-  <p><a href="/demo/booking">Book a demo appointment</a></p>
+  <p><a id="other-action" href="/demo/booking">Book a demo appointment</a></p>
   <p id="status" role="status">Starting your visit…</p>
   <a id="restart" href="/demo" hidden>Start a new visit</a>
   <form id="demo-form">
-    <label for="service">Enquiry topic</label>
-    <select id="service" disabled>
-      <option value="appointment">Appointment information</option>
-      <option value="status">Enquiry follow-up</option>
-    </select>
-    <button type="button" id="lookup" disabled>View service details</button>
-    <p role="status" id="service-details"></p>
+    <div id="enquiry-fields">
+      <label for="service">Enquiry topic</label>
+      <select id="service" disabled>
+        <option value="appointment">Appointment information</option>
+        <option value="status">Enquiry follow-up</option>
+      </select>
+      <button type="button" id="lookup" disabled>View service details</button>
+      <p role="status" id="service-details"></p>
+    </div>
+    <div id="booking-fields" hidden>
+      <label for="slot">Appointment window</label>
+      <select id="slot" disabled>
+        <option value="morning">Morning</option>
+        <option value="afternoon">Afternoon</option>
+      </select>
+    </div>
     <label><input type="checkbox" id="consent"> Keep my summary and result for up to 30 days to evaluate the model (optional).</label>
     <p id="code-note" hidden>Save this private code to delete your evaluation record later:
       <code id="deletion-code" style="overflow-wrap:anywhere"></code></p>
-    <div id="turnstile-check"></div>
     <button type="submit" disabled>Submit enquiry</button>
   </form>
   <noscript>Enable JavaScript to measure this visit.</noscript>
@@ -38,6 +46,7 @@
     <form id="verification" hidden>
       <label for="answer" id="question">Verification question</label>
       <input id="answer" inputmode="numeric" required autocomplete="off">
+      <div id="turnstile-check" hidden></div>
       <button type="submit">Check answer</button>
     </form>
     <button type="button" id="renew" hidden>Get current question</button>
