@@ -70,7 +70,7 @@ Check both model versions; production hides the thresholds. Then use the contact
 
 | Command | What it does |
 |---|---|
-| `.venv/bin/python abcd.py --count 30` | Sends 30 varied synthetic bot visits through an isolated local app; reports allowed, challenged, and error counts. |
+| `.venv/bin/python abcd.py --count 30 --base-url http://127.0.0.1:8000` | Sends 30 varied synthetic bot visits through an isolated local app; reports allowed, challenged, and error counts. |
 | `python3 inspect_logs.py --last-visits 100` | Lists up to 100 retained browser sessions and standalone API scores, newest first. Historical standalone predictions appear as `api-score`. |
 | `python3 inspect_logs.py --latest-visit` | Shows the newest unexpired browser session in SQLite, including its verification status. |
 | `python3 inspect_logs.py --since-minutes 10` | Summarizes recent events, scoring decisions and verification outcomes. |
