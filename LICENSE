@@ -1,0 +1,63 @@
+Refining-CAPTCHA Proprietary Software License
+
+Copyright (c) 2026 Aryan Patel. All rights reserved.
+
+Scope and reserved rights
+
+This license covers only the original software and documentation in
+Refining-CAPTCHA for which Aryan Patel owns the rights. Aryan Patel reserves
+all rights in those materials, including all commercial rights. Other
+contributors retain their respective rights.
+
+Except as permitted by applicable law or expressly authorized under the
+GitHub terms described below, you must obtain prior written permission from
+Aryan Patel before using the covered materials commercially, modifying them,
+redistributing them, reselling them, or deploying them commercially, in whole
+or in part. No other rights are granted by implication.
+
+GitHub
+
+Users may view and fork this repository on GitHub as permitted by the
+GitHub Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service).
+This license preserves all permissions granted under those terms.
+
+Third-party materials, datasets and models
+
+Third-party libraries, datasets and model artifacts, including the trained
+files in models/, are excluded from this license and its ownership claims.
+Their respective licenses and permissions govern their use. See
+dataset/dataset.md for sources, attribution and training details.
+
+- DELBOT-Mouse: The repository's software license does not clearly grant
+  redistribution rights for the dataset. Obtain permission before
+  redistribution unless you have an independent right to redistribute it.
+- AdSERP: CC BY 4.0 requires appropriate attribution, a license link and
+  identification of any changes when sharing the material.
+- CERTH Web Bot Detection Dataset: CC BY-NC-SA limits licensed use to
+  noncommercial purposes and requires attribution and share-alike licensing
+  when sharing adaptations under its terms.
+
+Commercial permission for the covered software grants no rights to excluded
+materials. Check the applicable terms for each trained model and its source
+data before deployment or redistribution.
+
+Disclaimer of warranties
+
+To the fullest extent permitted by applicable law, the covered materials
+are provided "as is" without express or implied warranties, including
+merchantability, fitness for a particular purpose and noninfringement.
+
+Limitation of liability
+
+To the fullest extent permitted by applicable law, Aryan Patel and the
+contributors shall have no liability for any claims or damages arising
+from use of or inability to use the covered materials, including direct,
+indirect, incidental, special or consequential damages, loss of data or
+lost profits, whether in contract, tort or otherwise, even if advised of
+the possibility of such damages.
+
+Commercial licensing and written permission
+
+Contact Aryan Patel through the contact details on his GitHub profile
+at https://github.com/AryanPatel-ui or open a licensing inquiry at
+https://github.com/AryanPatel-ui/Refining-CAPTCHA/issues.

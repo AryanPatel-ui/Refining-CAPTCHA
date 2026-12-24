@@ -135,3 +135,11 @@ Call `startObservation()` when the form is ready. Each call creates a fresh obse
 ## Protecting a second action
 
 The [appointment booking demo](http://127.0.0.1:8000/demo/booking) creates a visit-bound SQLite booking after authorization. Enquiry and booking use the same scorer and verification flow. See the [versioned backend contract and device check record](learnings/BACKEND-CONTRACT.md) for the endpoints, input units, integration example, outage handling and model replacement procedure.
+
+## License
+
+Copyright (c) 2026 Aryan Patel. All rights reserved.
+
+The [proprietary license](LICENSE) requires prior written permission for commercial use, modification, redistribution, resale and commercial deployment, subject to applicable law and GitHub’s viewing and forking permissions. For commercial licensing, contact [Aryan Patel](https://github.com/AryanPatel-ui).
+
+Third-party libraries, datasets and model artifacts have separate terms. Review the [dataset restrictions and model sources](dataset/dataset.md), including CERTH’s noncommercial and share-alike requirements.
